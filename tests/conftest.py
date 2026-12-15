@@ -26,12 +26,23 @@ def stopper():
 '''
 
 
+SSH_CONFIG = """\
+Host scc
+    HostName scc1.bu.edu
+    User bu_me
+    ControlMaster auto
+    ControlPath ~/.ssh/cm-%r@%h-%p
+    ControlPersist 10h
+"""
+
+
 @pytest.fixture
 def env(tmp_path):
     e = {k: v for k, v in os.environ.items() if not k.startswith("SCC_")}
     e.update(PYTHONPATH=str(SRC), SCC_USER_CONFIG=str(tmp_path / "user" / "config.toml"),
              XDG_CACHE_HOME=str(tmp_path / "cache"), PYTHONIOENCODING="utf-8", HOME=str(tmp_path / "home"))
-    (tmp_path / "home").mkdir()
+    (tmp_path / "home" / ".ssh").mkdir(parents=True)
+    (tmp_path / "home" / ".ssh" / "config").write_text(SSH_CONFIG)
     return e
 
 

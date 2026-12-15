@@ -164,15 +164,28 @@ for p in "${INCLUDES[@]}"; do      # ignored paths this job needs (# SCC-INCLUDE
 done
 rsync -a "$SCC_KIT_STAGE/" "$SCC_HOST:$kitdir/"
 qsub_vars="SCC_KIT=$kitdir,SCC_RESUME_EXIT=$RESUME_EXIT,SCC_MAX_HRT=$MAX_HRT"
-if [[ -n $ENV_KEY ]]; then              # build (new lockfile) or reuse the env, on the login node
-  envpath=$(ssh "${SSH_OPTS[@]}" "$SCC_HOST" "cd $(printf %q "$REMOTE_DIR") && PY_ENV=$(printf %q "$PY_ENV") ENV_PRUNE_DAYS=$(printf %q "$ENV_PRUNE_DAYS") bash -l $(printf %q "$kitdir/scc-env")" | tail -n 1) \
+hold="" build_id="" build_new=""
+if [[ -n $ENV_KEY ]]; then
+  # Reuse the env, install wheels on the login node, or start a build job (scc-env)
+  envvars="PY_ENV=$(printf %q "$PY_ENV") ENV_PRUNE_DAYS=$(printf %q "$ENV_PRUNE_DAYS")"
+  envvars+=" ENV_PLAN=$(printf %q "${ENV_PLAN:-login}") ENV_MODULES=$(printf %q "$ENV_MODULES")"
+  envvars+=" PROJECT=$(printf %q "$PROJECT") REQUIRE_BUYIN=$(printf %q "$REQUIRE_BUYIN")"
+  envvars+=" ENV_CORES=$ENV_BUILD_CORES ENV_HRT=$ENV_BUILD_HRT"
+  envline=$(ssh "${SSH_OPTS[@]}" "$SCC_HOST" "cd $(printf %q "$REMOTE_DIR") && $envvars bash -l $(printf %q "$kitdir/scc-env")" | tail -n 1) \
     || die "python env setup failed; job not submitted"
-  [[ $envpath == /* ]] || die "python env setup gave no path; job not submitted"
+  read -r kind a1 a2 a3 <<< "$envline"
+  case $kind in
+    READY) envpath=$a1;;
+    HOLD)  build_id=$a1 build_new=$a2 envpath=$a3; hold="-hold_jid $build_id";;
+    *)     envpath="";;
+  esac
+  [[ $envpath == /* ]] || die "python env setup gave no path ('$envline'); job not submitted"
+  [[ -z $build_id || $build_id =~ ^[0-9]+$ ]] || die "python env setup gave a bad build job ID ('$envline')"
   qsub_vars+=",SCC_ENV=$envpath"
 fi
 [[ $qsub_vars != *[[:space:]\'\"]* ]] || die "REMOTE_DIR must not contain spaces or quotes"
 qsub_env="-v $qsub_vars"
-out=$(ssh "${SSH_OPTS[@]}" "$SCC_HOST" "cd $(printf %q "$REMOTE_DIR") && mkdir -p logs && qsub $qsub_env $(printf %q "$script")")
+out=$(ssh "${SSH_OPTS[@]}" "$SCC_HOST" "cd $(printf %q "$REMOTE_DIR") && mkdir -p logs && qsub $hold $qsub_env $(printf %q "$script")")
 echo "$out"
 mkdir -p .scc
 ver=$(git rev-parse --short HEAD 2>/dev/null || echo nogit)
@@ -183,8 +196,13 @@ if [[ $out =~ Your\ job(-array)?\ ([0-9]+)[^\ ]*\ \(\"([^\"]*)\"\) ]]; then
   "${JOBS[@]}" register --id "${BASH_REMATCH[2]}" --name "${BASH_REMATCH[3]}" \
     --script "$script" --hrt "$hrt" --ntasks "$ntasks" --tc "${tc:-1}" \
     --tasks "${t:-}" --slots "$slots" --gpus "${gpus:-0}" \
-    && "${JOBS[@]}" start \
     || warn "job submitted, but local tracking failed"
+  if [[ $build_new == new ]]; then     # track the env build job too (its log comes back to logs/)
+    "${JOBS[@]}" register --id "$build_id" --name "scc_env_$ENV_KEY" --script "" --hrt "$ENV_BUILD_HRT" \
+      --slots "$ENV_BUILD_CORES" --summary "Python env build from uv.lock (needs compiling); job ${BASH_REMATCH[2]} waits for it" \
+      || warn "couldn't track the env build job $build_id"
+  fi
+  "${JOBS[@]}" start || warn "job submitted, but the watcher didn't start"
 else
   warn "couldn't read the job ID from qsub output; not tracking this job"
 fi

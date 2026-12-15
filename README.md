@@ -73,7 +73,7 @@ scc init
 ```
 
 **What it asks:**
-- **The first time on a computer:** the SSH Host alias (`scc`) and your lab's SCC project (`yourproject`). These become your defaults for every project.
+- **The first time on a computer:** your lab's SCC project (`yourproject`), which becomes your default for every project. The SSH host isn't asked: the kit uses the `Host scc` block from [Install, step 2](#install-once-per-computer) (or another block whose `HostName` is an SCC login node). A server name such as `scc1.bu.edu` given to `--host` or `scc config set --user host` is turned into its block's alias, since ssh applies the block's settings only when connecting by alias.
 - **For this project:** the folder on the SCC (`remote_dir`, e.g. `/projectnb/yourproject/you/project`) and a default job name.
 
 **What it writes:**
@@ -430,10 +430,16 @@ rsync sends only what changed, but **uploads never delete anything on the SCC**.
 ## Python environments
 
 - **Local environments are never uploaded.** Any folder with a venv or conda env is skipped, and listed on the confirmation screen.
-- **With `uv.lock`, the SCC environment is built once per lockfile, at submit**, on the login node, under `remote_dir/.envs/<hash of uv.lock and .python-version>`.
+- **With `uv.lock`, the SCC environment is made once per lockfile, at submit**, under `remote_dir/.envs/<hash of uv.lock and .python-version>`.
   - The same lockfile reuses the environment in under a second.
-  - A changed lockfile builds a new environment next to the old one, so running jobs keep theirs.
-  - A failed build stops the submit before `qsub`.
+  - A changed lockfile makes a new environment next to the old one, so running jobs keep theirs.
+- **Where it is built.** BU's login nodes are for light work: a process is stopped after 15 minutes of CPU time. So:
+  - **Prebuilt packages only** (wheels for Linux, the usual case): installed on the login node at submit with `uv sync --no-build`, which only downloads and copies files.
+  - **Anything that needs compiling** (a package published only as source, a git or local-path dependency, or a project built with maturin, scikit-build or meson-python): built by a short **build job** (4 cores, 2 hours, your project, the shared nodes), and your job is submitted to wait for it (`-hold_jid`). The build job loads your job's `module load` modules, so code compiles against the libraries it runs with, and uses no more than its 4 cores.
+  - **You still submit once.** `scc preview` and the confirmation screen say which way it will go, from `uv.lock`. On the login node, `--no-build` has the last word: whatever it refuses goes to the build job.
+  - **Following it:** the build job appears in the status bar and `scc status` as `scc_env_<hash>`, and its log comes back as `logs/scc_env.<id>.log`. A second submit with the same lockfile waits for the same build job.
+  - **If the build fails**, the build job stays in the queue in error state, so the job waiting for it never starts. Fix the cause (often a missing module: add its `module load` to the job) and submit again: that removes the failed build job and builds afresh. Jobs also check that their environment is complete before running anything.
+  - A failure on the login node (e.g. a network error) stops the submit before `qsub`.
 - **Using it:** jobs get the path as `SCC_ENV`. Generated jobs and templates put it first on `PATH`, so calls just use `python`/`python3`.
 - **Pruning:** environments no job has started in for `env_prune_days` are removed.
 - **Opting out:** `python_env = "none"`. Without uv, build an env from a requirements file as `scc new --example fetch_test` does.

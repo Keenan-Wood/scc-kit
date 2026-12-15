@@ -111,16 +111,31 @@ def restricted_problem(cfg) -> str | None:
             "Public and Internal data")
 
 
+def _ssh_config_lines(path: Path, depth: int = 0) -> list[str]:
+    """Lines of an ssh config file, with its Include files spliced in (relative to ~/.ssh)."""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    out: list[str] = []
+    for line in lines:
+        parts = line.strip().split(None, 1)
+        if depth < 4 and len(parts) == 2 and parts[0].lower() == "include":
+            for pat in parts[1].split():
+                pat = os.path.expanduser(pat)
+                base = Path(pat) if os.path.isabs(pat) else Path("~/.ssh").expanduser() / pat
+                for inc in sorted(base.parent.glob(base.name)):
+                    out += _ssh_config_lines(inc, depth + 1)
+        else:
+            out.append(line)
+    return out
+
+
 def ssh_hosts() -> dict[str, dict]:
-    """Host blocks of ~/.ssh/config: {alias: {hostname, user, keepalive}}."""
-    p = Path("~/.ssh/config").expanduser()
+    """Host blocks of ~/.ssh/config (and its Includes): {alias: {hostname, user, ...}}."""
     hosts: dict[str, dict] = {}
     cur: list[str] = []
-    try:
-        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return hosts
-    for line in lines:
+    for line in _ssh_config_lines(Path("~/.ssh/config").expanduser()):
         parts = line.strip().split(None, 1)
         if len(parts) < 2 or parts[0].startswith("#"):
             continue
@@ -137,10 +152,38 @@ def ssh_hosts() -> dict[str, dict]:
     return hosts
 
 
-def default_host() -> str:
+def resolve_host(value: str) -> tuple[str, str | None]:
+    """The SSH Host alias to use for VALUE, and a note when it isn't VALUE itself.
+    VALUE may be an alias (kept) or a server name such as scc1.bu.edu: then the alias of the
+    Host block whose HostName it is, because ssh applies a block (User, ControlMaster, ...)
+    only when connecting by its alias."""
     hosts = ssh_hosts()
+    if value in hosts:
+        return value, None
+    named = [a for a, o in hosts.items()
+             if not any(c in a for c in "*?!") and o.get("hostname", "").lower() == value.lower()]
+    if named:
+        return named[0], (f"'{value}' is a server name; using its SSH Host alias '{named[0]}' "
+                          f"(ssh applies the Host block only by alias)")
+    return value, None
+
+
+def host_problem(alias: str) -> str | None:
+    """Why ALIAS can't be used to reach the SCC, or None."""
+    if alias in ssh_hosts():
+        return None
+    return (f"no 'Host {alias}' block in ~/.ssh/config: add the block from the README (Install, step 2), "
+            f"or point the kit at yours with: scc config set --user host ALIAS")
+
+
+def default_host() -> str:
+    """The Host alias for the SCC: 'scc' (the README's block) if it exists, else the first block
+    whose HostName is a general SCC login node, else 'scc'."""
+    hosts = ssh_hosts()
+    if "scc" in hosts:
+        return "scc"
     for alias, opts in hosts.items():
-        if "scc" in opts.get("hostname", "").lower() and "bu.edu" in opts.get("hostname", "").lower():
+        if re.fullmatch(r"scc[0-9]*\.bu\.edu", opts.get("hostname", "").lower()) and not any(c in alias for c in "*?!"):
             return alias
     return "scc"
 
@@ -446,10 +489,22 @@ def run(root: Path, a: argparse.Namespace) -> int:
         user_vals["host"] = a.host
     if a.project:
         user_vals["project"] = a.project
+    # The SSH host isn't asked: it is the README's 'Host scc' block (or whichever block points at
+    # an SCC login node). A server name given instead (--host scc1.bu.edu, an old scc.conf, an
+    # earlier answer) becomes its block's alias.
+    host_now = user_vals.get("host") or user_now.get("host")
+    host, why = resolve_host(host_now) if host_now else (default_host(), None)
+    if why:
+        print(f"  {why}")
+    if host_now and host != host_now:
+        user_vals["host"] = host
+        if not a.host:
+            a.host = host                                         # overwrite the old value below
+    problem = host_problem(host)
     if not upath.is_file():
         print(f"\nYour defaults ({upath}), used by all your projects:")
-        user_vals["host"] = user_vals.get("host") or ask("  SSH Host alias for the SCC (~/.ssh/config)",
-                                                        default_host(), a.yes)
+        user_vals["host"] = host
+        print(f"  SSH host: {host}" + (f"  (! {problem})" if problem else ""))
         user_vals["project"] = user_vals.get("project") or ask("  Your lab's SCC project (-P)",
                                                               old.get("project") or None, a.yes)
         create_config(upath, "", "user", user_vals)
@@ -460,6 +515,8 @@ def run(root: Path, a: argparse.Namespace) -> int:
         added += merge_values(upath, "", explicit, overwrite=True)
         if not user_now.get("project") and "project" not in added:
             added += merge_values(upath, "", {"project": ask("  Your lab's SCC project (-P)", None, a.yes)})
+        if problem:
+            print(f"  ! SSH host {host}: {problem}")
         note(str(upath), f"{len(added)} setting(s) set" if added else "kept")
 
     # ---- this project's settings
@@ -475,7 +532,7 @@ def run(root: Path, a: argparse.Namespace) -> int:
     rel = ppath.relative_to(root).as_posix() + (f" [{prefix}]" if prefix else "")
     if not existing:
         if "remote_dir" not in proj_vals:
-            hosts = ssh_hosts().get(cfg_now["host"], {})
+            hosts = ssh_hosts().get(host, {})
             user = hosts.get("user") or getpass.getuser()
             lab = cfg_now["project"] or "LAB"
             print(f"\nThis project's settings ({rel}):")

@@ -49,6 +49,7 @@ module load python3   # adjust: the modules your code needs
 # Python env, prepared at submit time from uv.lock (scc-env) and shared by all jobs
 # with the same lockfile; nothing is built here. Tasks just call `python` (not `uv run`).
 if [[ -n ${SCC_ENV:-} ]]; then
+  [[ -f $SCC_ENV/.complete ]] || { echo "Python env $SCC_ENV isn't built (its build job failed: logs/scc_env.*.log); submit again"; exit 1; }
   export VIRTUAL_ENV=$SCC_ENV PATH=$SCC_ENV/bin:$PATH
   touch "$SCC_ENV/.last_used"             # keeps the env from being pruned
 fi

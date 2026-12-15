@@ -2,7 +2,7 @@
 
 **Set Up Project** runs `scc init`. It asks:
 
-- the first time on this computer: the SSH Host alias (`scc`) and your lab's SCC project, saved as your defaults for every project;
+- the first time on this computer: your lab's SCC project, saved as your default for every project (the SSH host is your `Host scc` block, found by itself);
 - for this project: the folder on the SCC (`remote_dir`) and a default job name.
 
 It writes `scc.toml` (or `[tool.scc]` in `pyproject.toml`), `.sccignore` (paths never uploaded), and `.claude/scc.md` with one line in `CLAUDE.md`, so Claude Code knows the rules.

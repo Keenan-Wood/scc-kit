@@ -109,6 +109,15 @@ def open_project(need_remote: bool = False, need_project: bool = False, quiet: b
         raise SystemExit(err("the SCC project isn't set: scc config set --user project YOUR_LAB", 2))
     if need_remote and not cfg["remote_dir"]:
         raise SystemExit(err("remote_dir isn't set: scc config set remote_dir /projectnb/LAB/YOU/PROJECT", 2))
+    if need_remote:
+        from .init import host_problem, resolve_host
+        host, why = resolve_host(cfg["host"])
+        if why:                                    # e.g. host = "scc1.bu.edu": use its Host block
+            print(f"note: {why}; to set it for good: scc config set --user host {host}", file=sys.stderr)
+            cfg.values["host"] = host
+        problem = host_problem(host)
+        if problem:
+            raise SystemExit(err(problem, 2))
     if need_remote or need_project:
         from .init import restricted_problem
         problem = restricted_problem(cfg)
@@ -227,6 +236,14 @@ def cmd_config(a: argparse.Namespace) -> int:
         if not a.user and root is None:
             return err("no project here: use --user for your defaults, or run scc init first", 2)
         path, prefix = (cfg.user_path, "") if a.user else config.project_file(root, creating=True)
+        if a.key == "host":
+            from .init import host_problem, resolve_host
+            a.value, why = resolve_host(a.value)
+            if why:
+                print(f" {why}")
+            problem = host_problem(a.value)
+            if problem:
+                print(f" ! {problem}")
         try:
             value = config.set_value(path, prefix, a.key, a.value)
         except config.ConfigError as e:
@@ -281,7 +298,7 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument("--remote-dir")
     p.add_argument("--job-name")
     p.add_argument("--project", help="your lab's SCC project (written to your defaults)")
-    p.add_argument("--host", help="SSH Host alias for the SCC (written to your defaults)")
+    p.add_argument("--host", help="SSH Host alias for the SCC if not scc (a server name is turned into its alias)")
     p.add_argument("--force", action="store_true", help="migrate even while an old-style watcher runs")
     p.add_argument("--extension", choices=("ask", "yes", "no"), default="ask")
 

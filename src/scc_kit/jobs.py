@@ -384,6 +384,8 @@ def cmd_register(a):
             "hrt": a.hrt, "slots": a.slots, "gpus": a.gpus, "task_spec": a.tasks or None,
             **script_meta(a.script), "tasks": {},
         }
+        if a.summary:
+            st["jobs"][a.id]["summary"] = a.summary
     print(f" tracked job {a.id}: expected {hms(exp)} ({src}), ends ~{fmt_t(now + exp)}; "
           f"polled every minute while it waits (every 5 min after 10 min)")
 
@@ -857,6 +859,7 @@ def main(argv=None):
         if name == "register":
             p.add_argument("--tasks", default="", help="the -t spec (empty for a single job)")
             p.add_argument("--slots", type=int, default=1)
+            p.add_argument("--summary", default="", help="instead of the script's SUMMARY line")
     sub.add_parser("update")
     sub.add_parser("acct")
     p = sub.add_parser("mark-fetched")

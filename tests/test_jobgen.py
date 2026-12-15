@@ -263,6 +263,22 @@ def test_submit_py_generates_then_prechecks_nothing_remote(proj, scc, env):
     assert "scc submit 'jobs/sweep.sh'" in r.stdout
 
 
+@needs_linux
+def test_submit_checks_the_ssh_host_first(proj, scc, tmp_path):
+    """A server name is used through its Host block; a host with no block stops before anything runs."""
+    user = tmp_path / "user" / "config.toml"
+    (proj / "jobs").mkdir(exist_ok=True)
+    (proj / "jobs" / "sweep.py").write_text(SPEC)
+    user.write_text(user.read_text().replace('host = "scc"', 'host = "scc1.bu.edu"'))
+    r = scc(proj, "submit", "jobs/sweep.py", "--precheck")
+    assert "using its SSH Host alias 'scc'" in r.stderr and "scc config set --user host scc" in r.stderr
+    user.write_text(user.read_text().replace('host = "scc1.bu.edu"', 'host = "nowhere"'))
+    (proj / ".scc" / "submit-check.json").unlink()
+    r = scc(proj, "submit", "jobs/sweep.py", "--precheck", check=False)
+    assert r.returncode == 2 and "no 'Host nowhere' block" in r.stderr
+    assert not (proj / ".scc" / "submit-check.json").exists()
+
+
 def test_scc_core_and_gpu_time_limits(cfg):
     with pytest.raises(SpecError, match="1 to 28, 32 or 36"):
         make_plan(job(minutes=10, cores=30).map("m.py:f", x=range(3)), cfg)

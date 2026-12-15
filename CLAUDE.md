@@ -13,6 +13,7 @@ This repo is the `scc-kit` package (the `scc` command) and the SCC Jobs VS Code 
   - `config.py`: layered TOML settings;
   - `init.py`: `scc init` and migrating old projects;
   - `jobgen.py`: `Job` specs, planning by the rules, rendering, pilots, the wizard;
+  - `envplan.py`: predicts from `uv.lock` whether the SCC env installs on the login node or needs the build job (`scc-env`);
   - `newjob.py`: `scc new`;
   - `jobs.py`: the job record and watcher;
   - `pool.py` and `run.py`: uploaded to jobs as `scc_pool.py` and `scc_run.py`; stdlib only, Python 3.8 syntax, no relative imports;

@@ -84,7 +84,6 @@ def test_engine_env():
 
 def test_restricted_dir_needs_scc4(proj, scc, env):
     home = Path(env["HOME"])
-    (home / ".ssh").mkdir()
     (home / ".ssh" / "config").write_text("Host scc\n  HostName scc1.bu.edu\nHost scc4\n  HostName scc4.bu.edu\n")
     scc(proj, "config", "set", "remote_dir", "/restricted/projectnb/lab/me/proj")
     (proj / "jobs").mkdir(exist_ok=True)

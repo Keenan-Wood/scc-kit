@@ -109,3 +109,46 @@ def test_old_layout_commands_point_to_init(tmp_path, scc):
     p = make_old_project(tmp_path / "old")
     r = scc(p, "status", check=False)
     assert r.returncode == 2 and "scc init" in r.stderr
+
+
+def test_host_found_not_asked(tmp_path, scc):
+    """init takes the Host block's alias without asking, and the remote_dir default uses its User."""
+    p = tmp_path / "fresh"
+    p.mkdir()
+    r = scc(p, "init", "--yes", "--project", "lab", "--extension", "no")
+    assert "SSH host: scc" in r.stdout and "Host alias" not in r.stdout
+    assert 'host = "scc"' in (tmp_path / "user" / "config.toml").read_text()
+    assert 'remote_dir = "/projectnb/lab/bu_me/fresh"' in (p / "scc.toml").read_text()
+
+
+def test_server_name_becomes_alias(tmp_path, scc, env):
+    p = tmp_path / "fresh"
+    p.mkdir()
+    r = scc(p, "init", "--yes", "--project", "lab", "--host", "scc1.bu.edu", "--extension", "no")
+    assert "using its SSH Host alias 'scc'" in r.stdout
+    user = tmp_path / "user" / "config.toml"
+    assert 'host = "scc"' in user.read_text()
+    user.write_text(user.read_text().replace('host = "scc"', 'host = "SCC1.bu.edu"'))   # an old answer
+    scc(p, "init", "--yes", "--extension", "no")                                     # rerun repairs it
+    assert 'host = "scc"' in user.read_text()
+    r = scc(p, "config", "set", "--user", "host", "scc1.bu.edu")
+    assert "alias 'scc'" in r.stdout and 'host = "scc"' in user.read_text()
+    r = scc(p, "config", "set", "--user", "host", "nowhere")
+    assert "no 'Host nowhere' block" in r.stdout
+    r = scc(p, "doctor", check=False)
+    assert "no 'Host nowhere' block" in r.stdout
+
+
+def test_ssh_include_and_server_name_in_doctor(tmp_path, scc, env):
+    ssh = Path(env["HOME"]) / ".ssh"
+    (ssh / "conf.d").mkdir()
+    (ssh / "conf.d" / "bu").write_text("Host bu-scc\n    HostName scc2.bu.edu\n    User bu_me\n")
+    (ssh / "config").write_text("Include conf.d/*\n")
+    p = tmp_path / "fresh"
+    p.mkdir()
+    r = scc(p, "init", "--yes", "--project", "lab", "--extension", "no")
+    assert "SSH host: bu-scc" in r.stdout
+    user = tmp_path / "user" / "config.toml"
+    user.write_text(user.read_text().replace('host = "bu-scc"', 'host = "scc2.bu.edu"'))
+    r = scc(p, "doctor", check=False)
+    assert "is a server name" in r.stdout and "scc config set --user host bu-scc" in r.stdout

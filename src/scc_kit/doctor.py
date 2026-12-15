@@ -44,17 +44,22 @@ def run() -> int:
     if cfg.user_path.is_file():
         ok(f"your defaults: {cfg.user_path}")
     else:
-        fail(f"no defaults file yet ({cfg.user_path})", "run scc init in a project (it asks for host and project)")
+        fail(f"no defaults file yet ({cfg.user_path})", "run scc init in a project (it asks for your lab's project)")
     if not cfg["project"]:
         fail("project (your lab's SCC project) isn't set", "scc config set --user project YOUR_LAB")
     for e in cfg.errors:
         fail(e, "scc config set KEY VALUE, or scc config edit [--user]")
 
-    from .init import ssh_hosts
+    from .init import resolve_host, ssh_hosts
     print("ssh")
     hosts = ssh_hosts()
     h = hosts.get(cfg["host"])
-    if h is None:
+    alias, _ = resolve_host(cfg["host"])
+    if h is None and alias != cfg["host"]:
+        fail(f"host {cfg['host']!r} is a server name, not an SSH Host alias (ssh would skip your "
+             f"'Host {alias}' block: its User, ControlMaster and keepalives)",
+             f"scc config set --user host {alias}")
+    elif h is None:
         fail(f"no 'Host {cfg['host']}' block in ~/.ssh/config", "see the README, Install, step 2")
     else:
         ok(f"Host {cfg['host']} -> {h.get('user', '?')}@{h.get('hostname', '?')}")

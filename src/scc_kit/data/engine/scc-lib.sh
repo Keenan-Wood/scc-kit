@@ -5,9 +5,12 @@
 #
 #   prepare_job SCRIPT   checks + summary + upload preview; dies on errors. Sets: script P hrt
 #                        t tc ntasks slots buyin gpus gpu_c gpu_type gpu_mem ENV_KEY ENVS
-#                        INCLUDES EXCLUDES BASE_EXCLUDES
+#                        ENV_PLAN ENV_MODULES INCLUDES EXCLUDES BASE_EXCLUDES
 
 die()  { echo "✗ $*" >&2; exit 1; }
+# The build job for envs that need compiling (scc-env): cores and h_rt.
+ENV_BUILD_CORES=4
+ENV_BUILD_HRT=2:00:00
 warn() { echo "! $*"; }
 secs() { # H:MM:SS or seconds -> seconds
   local IFS=:; read -ra p <<< "$1"
@@ -299,10 +302,18 @@ prepare_job() {
   (( errs == 0 )) || die "fix the job script and try again"
 
   # The SCC-side env is prepared at submit time by scc-env, once per lockfile
-  # (same key formula there); jobs get its path as SCC_ENV.
-  ENV_KEY=""
+  # (same key formula there); jobs get its path as SCC_ENV. ENV_PLAN predicts where it is
+  # built (login: prebuilt wheels only; job: something compiles), ENV_MODULES are the
+  # job's modules, which a build job loads too.
+  ENV_KEY="" ENV_PLAN="" ENV_SUMMARY="" ENV_MODULES=""
   if [[ ${PY_ENV:-auto} != none && -f uv.lock ]]; then
     ENV_KEY=$({ cat uv.lock; cat .python-version 2>/dev/null || true; } | sha256sum | cut -c1-12)
+    local plan_line
+    plan_line=$("$SCC_PY" -m scc_kit.envplan . 2>/dev/null || true)
+    ENV_PLAN=${plan_line%%$'\t'*}
+    ENV_SUMMARY=${plan_line#*$'\t'}
+    ENV_MODULES=$(sed -nE 's/^[[:space:]]*module[[:space:]]+load[[:space:]]+//p' "$script" \
+                  | tr -s ' \t' '\n\n' | grep -vE '^(-|$)' | paste -sd' ' -) || true
   fi
 
   # ---- summary ----
@@ -330,7 +341,9 @@ prepare_job() {
   grep -E '^#\s*(SUMMARY|EST)' "$script" | sed 's/^#\s*/ /' || true
   if [[ -n ${POOL_POINTS:-} ]]; then printf '%s' "$POOL_POINTS"; fi
   if (( ${#ENVS[@]} )); then echo " not uploaded (local Python envs): ${ENVS[*]}"; fi
-  if [[ -n $ENV_KEY ]]; then echo " python env: uv.lock -> .envs/$ENV_KEY on the SCC (built at submit if new, else reused)"; fi
+  if [[ -n $ENV_KEY ]]; then
+    echo " python env: uv.lock -> .envs/$ENV_KEY on the SCC (reused if already built; if new, ${ENV_SUMMARY:-the login node decides at submit})"
+  fi
   upload_preview
   "$SCC_PY" -m scc_kit.jobs expect --script "$script" --hrt "$hrt" --ntasks "$ntasks" --tc "${tc:-1}" \
     --gpus "${gpus:-0}" || true

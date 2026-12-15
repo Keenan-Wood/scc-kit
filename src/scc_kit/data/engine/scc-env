@@ -1,19 +1,43 @@
 #!/usr/bin/env bash
-# scc-env — prepare the project's Python env on the SCC login node, once per lockfile.
-# Run by scc-submit (over ssh, in REMOTE_DIR, from REMOTE_DIR/.scc-kit/<version>/) between
-# upload and qsub; not by jobs. PY_ENV and ENV_PRUNE_DAYS come in the environment.
+# scc-env — the project's Python env on the SCC, once per lockfile, without heavy work on
+# the login node (BU stops login-node processes after 15 min of CPU time).
 #
-#   bash -l .scc-kit/<version>/scc-env      # prints the env's absolute path as the LAST stdout line
-#                              # (empty if the project has no uv.lock); progress -> stderr
+# Run by scc-submit over ssh, in REMOTE_DIR, from REMOTE_DIR/.scc-kit/<version>/, between the
+# upload and qsub. The LAST stdout line says what the job should do (progress goes to stderr):
+#   READY <env>            the env is built: submit the job with SCC_ENV=<env>
+#   HOLD <id> new|old <env> a build job (<id>) builds it: submit with -hold_jid <id>
+#   (empty)                no uv.lock, or PY_ENV=none
+#
+#   bash -l .scc-kit/<version>/scc-env            # on the login node (from scc-submit)
+#   bash -l .scc-kit/<version>/scc-env --build    # inside the build job (qsub'd from here)
 #
 # Envs live in .envs/<key>, key = sha256(uv.lock + .python-version), first 12 hex digits.
-# An unchanged lockfile reuses its env (a marker check); a changed one gets a new env
-# next to the old, so jobs still running or queued on the old env are never touched.
-# uv's cache and Python installs live in .envs/ too (same filesystem: hardlinks, fast).
+# An unchanged lockfile reuses its env; a changed one gets a new env next to the old, so jobs
+# still running or queued on the old env are never touched. uv's cache and Python installs
+# live in .envs/ too (same filesystem: hardlinks, fast).
+#
+# On the login node: a built env is reused. Otherwise `uv sync --no-build` installs it if
+# every package has a prebuilt wheel (downloads and file copies: light work). If anything
+# needs compiling (uv refuses with "--no-build"), or ENV_PLAN=job (the local preview saw it
+# coming, e.g. a maturin/scikit-build project), a build job is submitted instead: ENV_CORES
+# cores for ENV_HRT on the shared nodes, loading ENV_MODULES (the job's own `module load`s,
+# so code compiles against the libraries it runs with). The submitted job waits for it
+# (-hold_jid). A second submit with the same lockfile waits for the same build job.
+#
+# The build job marks the env complete, or on failure removes it, records .failed-<key> and
+# exits 100, which leaves it in SGE's error state so the waiting job never starts. The next
+# submit with that lockfile deletes the failed build job and tries again.
+#
 # Envs whose jobs last started more than ENV_PRUNE_DAYS ago are removed.
+#
+# Environment: PY_ENV, ENV_PRUNE_DAYS, ENV_PLAN (login|job), ENV_MODULES, PROJECT,
+# REQUIRE_BUYIN; ENV_CORES (4) and ENV_HRT (2:00:00) for the build job.
 set -euo pipefail
 ENV_PRUNE_DAYS_DEFAULT=14
 DAYS=${SCC_ENV_PRUNE_DAYS:-${ENV_PRUNE_DAYS:-$ENV_PRUNE_DAYS_DEFAULT}}
+CORES_N=${ENV_CORES:-4}
+HRT=${ENV_HRT:-2:00:00}
+KIT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 say() { echo "$*" >&2; }
 
@@ -24,13 +48,59 @@ if [[ ${PY_ENV:-auto} == none || ! -f uv.lock ]]; then
 fi
 
 root=$PWD/.envs
-key=$({ cat uv.lock; cat .python-version 2>/dev/null || true; } | sha256sum | cut -c1-12)
+lock_key() { { cat uv.lock; cat .python-version 2>/dev/null || true; } | sha256sum | cut -c1-12; }
+key=${SCC_ENV_KEY:-$(lock_key)}
 env=$root/$key
+building=$root/.building-$key        # holds the build job's ID while it is queued or running
+failed=$root/.failed-$key            # holds the ID of a build job that failed
 mkdir -p "$root"
 export UV_CACHE_DIR=$root/.uv-cache UV_PYTHON_INSTALL_DIR=$root/.uv-python
-export UV_PYTHON_PREFERENCE=only-managed UV_PROJECT_ENVIRONMENT=$env UV_NO_PROGRESS=1
+export UV_PYTHON_PREFERENCE=${SCC_ENV_PYTHON_PREFERENCE:-only-managed}
+export UV_PROJECT_ENVIRONMENT=$env UV_NO_PROGRESS=1
 export PATH=$HOME/.local/bin:$PATH
 
+# ---------------------------------------------------------------- inside the build job
+if [[ ${1:-} == --build ]]; then
+  fail() {
+    say "✗ $*"
+    rm -rf "$env"
+    echo "${JOB_ID:-?}" > "$failed"
+    rm -f "$building"
+    say "  This job now stays in the queue in error state (E), so the job waiting for it doesn't"
+    say "  start. Fix the cause, then submit again: that removes this job and builds afresh."
+    exit 100
+  }
+  say "python env $key: build job ${JOB_ID:-?} on ${HOSTNAME:-?}, $(date '+%F %T')"
+  [[ $(lock_key) == "$key" ]] || fail "uv.lock changed since this build was submitted; submit the job again"
+  for m in ${ENV_MODULES:-}; do
+    module load "$m" >&2 || fail "module load $m failed"
+  done
+  for url in https://pypi.org/simple/ https://github.com/; do
+    curl -sS -o /dev/null --max-time 30 "$url" 2>/dev/null || fail "this node can't reach $url"
+  done
+  command -v uv >/dev/null || fail "uv not found in ~/.local/bin (it is installed at submit)"
+  # Use no more than the cores requested: compilers run one build at a time, each with
+  # NSLOTS parallel jobs, pinned to NSLOTS cores (the SCC stops jobs that use more).
+  n=${NSLOTS:-1}
+  export UV_CONCURRENT_BUILDS=1 MAKEFLAGS=-j$n CMAKE_BUILD_PARALLEL_LEVEL=$n MAX_JOBS=$n \
+    CARGO_BUILD_JOBS=$n OMP_NUM_THREADS=$n
+  pin=()
+  if cores=$(python3 -c 'import os; a = sorted(os.sched_getaffinity(0)); n = int(os.environ.get("NSLOTS", "1")); print(",".join(map(str, a[:n])))' 2>/dev/null) \
+      && [[ -n $cores ]] && command -v taskset >/dev/null; then
+    pin=(taskset -c "$cores")
+  fi
+  rm -rf "$env"
+  t0=$(date +%s)
+  if "${pin[@]}" uv sync --frozen --no-dev >&2 && "$env/bin/python" -c 'import sys' >&2; then
+    touch "$env/.complete"
+    rm -f "$building" "$failed"
+    say "python env $key: built in $(( $(date +%s) - t0 )) s"
+    exit 0
+  fi
+  fail "uv sync failed (output above)"
+fi
+
+# ---------------------------------------------------------------- on the login node
 if ! command -v uv >/dev/null; then
   say " installing uv for $USER (once): module load python3; pip install --user uv"
   { module load python3 && python3 -m pip install --user -q uv; } >&2 || true
@@ -38,35 +108,79 @@ if ! command -v uv >/dev/null; then
 fi
 
 exec 9>"$root/.lock"
-flock 9                                   # one build at a time (two submits at once)
+flock 9                                   # one decision at a time (two submits at once)
 
+submit_build() { # qsub the build job; prints its ID
+  local opts=(-terse -P "$PROJECT" -N "scc_env_$key" -cwd -j y -o 'logs/scc_env.$JOB_ID.log'
+              -l "h_rt=$HRT" -pe omp "$CORES_N"
+              -v "SCC_ENV_KEY=$key,ENV_MODULES=${ENV_MODULES:-},PY_ENV=${PY_ENV:-auto}" -b y)
+  [[ ${REQUIRE_BUYIN:-0} == 1 ]] && opts+=(-l buyin)
+  mkdir -p logs
+  qsub "${opts[@]}" bash -l "$KIT/scc-env" --build | head -1 | cut -d. -f1
+}
+
+result=""
 if [[ -f $env/.complete ]]; then
   say " python env $key: reused"
+  result="READY $env"
 else
-  rm -rf "$env"
-  say " python env $key: building from uv.lock (first submit with this lockfile) ..."
-  t0=$(date +%s)
-  if uv sync --frozen --no-dev >&2 && "$env/bin/python" -c 'import sys' >&2; then
-    touch "$env/.complete"
-    say " python env $key: built in $(( $(date +%s) - t0 )) s"
+  if [[ -f $failed ]]; then
+    old=$(cat "$failed")
+    say " python env $key: the last build job ($old) failed, see logs/scc_env.$old.log; removing it and trying again"
+    [[ $old =~ ^[0-9]+$ ]] && qdel "$old" > /dev/null 2>&1 || true
+    rm -f "$failed"
+  fi
+  id=$(cat "$building" 2>/dev/null || true)
+  if [[ $id =~ ^[0-9]+$ ]] && qstat -j "$id" > /dev/null 2>&1; then
+    say " python env $key: being built by job $id; this job waits for it"
+    result="HOLD $id old $env"
   else
+    rm -f "$building"
     rm -rf "$env"
-    say "✗ python env build failed"
-    exit 1
+    plan=${ENV_PLAN:-login}
+    if [[ $plan != job ]]; then
+      say " python env $key: installing prebuilt packages from uv.lock on the login node ..."
+      t0=$(date +%s)
+      log=$root/.login-$key.log
+      if uv sync --frozen --no-dev --no-build > "$log" 2>&1 && "$env/bin/python" -c 'import sys' >> "$log" 2>&1; then
+        touch "$env/.complete"
+        say " python env $key: installed in $(( $(date +%s) - t0 )) s"
+        result="READY $env"
+      elif grep -q -- '--no-build' "$log"; then
+        say " python env $key: $(grep -o 'Distribution `[^`]*`' "$log" | head -3 | tr '\n' ' ')needs compiling"
+        plan=job
+      else
+        cat "$log" >&2
+        rm -rf "$env"
+        say "✗ python env install failed (output above)"
+        exit 1
+      fi
+      rm -f "$log"
+    fi
+    if [[ $plan == job ]]; then
+      rm -rf "$env"
+      [[ -n ${PROJECT:-} ]] || { say "✗ no PROJECT for the build job"; exit 1; }
+      id=$(submit_build) || true
+      [[ $id =~ ^[0-9]+$ ]] || { say "✗ couldn't submit the env build job (qsub said: ${id:-nothing})"; exit 1; }
+      echo "$id" > "$building"
+      say " python env $key: build job $id submitted ($CORES_N cores, h_rt $HRT, log logs/scc_env.$id.log); this job waits for it"
+      result="HOLD $id new $env"
+    fi
   fi
 fi
 
-# Prune: unfinished builds (we hold the lock, so none is in progress) and envs no job
-# has started in for DAYS days. Stamp: .last_used (touched by jobs), else .complete.
+# Prune envs no job has started in for DAYS days (stamp: .last_used, touched by jobs, else
+# .complete), and unfinished ones that no build job is working on.
 for d in "$root"/*/; do
   d=${d%/}
-  [[ $d == "$env" ]] && continue
+  k=${d##*/}
+  [[ $d == "$env" || -f $root/.building-$k ]] && continue
   stamp=$d/.last_used; [[ -f $stamp ]] || stamp=$d/.complete
   if [[ ! -f $d/.complete ]]; then
-    rm -rf "$d" && say " python env ${d##*/}: removed (unfinished build)"
+    rm -rf "$d" && say " python env $k: removed (unfinished build)"
   elif [[ -n $(find "$stamp" -maxdepth 0 -mmin +$(( DAYS * 1440 )) 2>/dev/null) ]]; then
-    rm -rf "$d" && say " python env ${d##*/}: removed (no job started in $DAYS days)"
+    rm -rf "$d" && say " python env $k: removed (no job started in $DAYS days)"
   fi
 done
 
-echo "$env"
+echo "$result"

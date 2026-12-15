@@ -33,6 +33,9 @@ The kit becomes an installable package, `scc-kit`, with the `scc` command (insta
   - `-pe omp` with 1 to 28, 32 or 36 cores;
   - a `remote_dir` under `/restricted/` only through `scc4.bu.edu`;
   - credentials and keys (`.env`, `.ssh/`, `*.pem`, SSH keys, …) are never uploaded.
+- **The SSH host isn't asked:** `scc init` uses the `Host scc` block (or another block pointing at an SCC login node, also through `Include`). A server name such as `scc1.bu.edu` (from `--host`, `scc config set`, an old setting) becomes its block's alias, and commands that connect check the block before anything runs.
+- **Python envs that need compiling are built in a job, not on the login node.** Prebuilt wheels still install on the login node at submit (`uv sync --no-build`); a package that needs compiling (or a maturin/scikit-build/meson project) is built by a 4-core build job, and the submitted job waits for it (`-hold_jid`). Still one submit: the preview says which way it goes. A failed build holds the waiting job; submitting again retries.
+- **`scc new --example net_test`** checks that a batch node can download packages (PyPI), Python (GitHub) and compile C.
 - **Lighter polling:** a job waiting to start is checked every minute for its first 10 minutes, then every 5 minutes.
 - **README:** data rules for the SCC, and where to get help from BU Research Computing.
 
