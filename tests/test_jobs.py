@@ -45,9 +45,12 @@ def test_polling_schedule():
     os.environ.pop("SCC_ROOT", None)
     from scc_kit import jobs
     now = 1_800_000_000.0
-    base = {"state": "qw", "tasks_running": 0, "expected_end": now + 7200}
+    base = {"state": "qw", "tasks_running": 0, "expected_end": now + 7200, "submitted": now - 100}
     due, why = jobs.next_poll({"jobs": {"1": base}, "last_auto_poll": now - 10}, now)
     assert why == "queue" and abs(due - (now + 50)) < 1
+    long_wait = {**base, "submitted": now - 3600}           # waiting > 10 min: every 5 min
+    due, why = jobs.next_poll({"jobs": {"1": long_wait}, "last_auto_poll": now - 10}, now)
+    assert why == "queue" and abs(due - (now + 290)) < 1
     running = {**base, "state": "r", "tasks_running": 2}
     due, why = jobs.next_poll({"jobs": {"1": running}, "last_auto_poll": now}, now)
     assert why == "long" and abs(due - (now + 900)) < 1

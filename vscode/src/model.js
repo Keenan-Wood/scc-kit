@@ -40,6 +40,7 @@
 const HEARTBEAT_MAX = 120;  // s: older heartbeat = watcher gone (as in scc_jobs.py)
 const LEAD = 240;           // s: 5-minute polling starts this long before an expected end
 const MIN_INTERVAL = 300;   // s: polling interval near an expected end
+const QUEUE_FAST = 600;     // s: a waiting job is checked every queueSec this long after submit
 const POLLING = { queueSec: 60, longMin: 15 };   // defaults, as in scc_jobs.py
 const RECENT = 86400;       // s: finished jobs stay listed this long once fetched
 const RESTART_GAP = 600;    // s: at most one automatic watcher start per 10 minutes
@@ -135,8 +136,9 @@ function waiting(j) {
 }
 
 /**
- * Next automatic poll and why, as next_poll() in scc_jobs.py: the earliest of every
- * queueSec while a job waits, every 5 min from LEAD before the earliest expected end, and
+ * Next automatic poll and why, as next_poll() in jobs.py: the earliest of every
+ * queueSec while a job waits (for QUEUE_FAST after its submit, then every 5 min), every
+ * 5 min from LEAD before the earliest expected end, and
  * every longMin; all from the last automatic poll. A closed session slows it to 5 min.
  * @param {JobRecord|null} rec @param {Polling} p @param {number} now
  * @returns {{nextDue: number|null, pollReason: PollReason|null}}
@@ -150,7 +152,11 @@ function nextPoll(rec, p, now) {
   /** @type {[number, PollReason][]} */
   const options = [[Math.max(end, last + MIN_INTERVAL), 'end']];
   if (p.longMin > 0) options.push([last + p.longMin * 60, 'long']);
-  if (active.some(waiting)) options.push([last + queueS, 'queue']);
+  const waits = active.filter(waiting);
+  if (waits.length) {
+    const fresh = waits.some(j => now - (j.submitted || 0) < QUEUE_FAST);
+    options.push([last + (fresh ? queueS : Math.max(queueS, MIN_INTERVAL)), 'queue']);
+  }
   const cancelled = active.filter(j => j.cancelled_at).map(j => /** @type {number} */ (j.cancelled_at));
   if (cancelled.length) options.push([Math.max(Math.min(...cancelled) + 120, last + queueS), 'cancel']);
   let [due, why] = options.reduce((a, b) => (b[0] < a[0] ? b : a));

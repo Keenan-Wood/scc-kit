@@ -44,14 +44,18 @@ local_envs() { # project-relative dirs holding a venv (pyvenv.cfg) or conda env 
 }
 
 # Upload rules. BASE_EXCLUDES are never uploaded, not even through SCC-INCLUDE: kit/editor
-# state, FETCH_DIRS (results on the SCC must never be overwritten), and local Python envs
-# (they only work on the machine that built them; jobs get theirs from scc-env).
+# state, FETCH_DIRS (results on the SCC must never be overwritten), local Python envs
+# (they only work on the machine that built them; jobs get theirs from scc-env), and
+# SECRET_EXCLUDES: credentials and keys have no business on a shared cluster.
 # EXCLUDES = BASE_EXCLUDES + the project's .sccignore.
+SECRETS=(.env '.env.*' .ssh/ .aws/ .gnupg/ .netrc .git-credentials .pypirc '*.pem' '*.key' '*.p12'
+         '*.pfx' 'id_rsa*' 'id_dsa*' 'id_ecdsa*' 'id_ed25519*')
 build_excludes() {
   local d
   BASE_EXCLUDES=(--exclude .git/ --exclude .venv/ --exclude __pycache__/ --exclude node_modules/
                  --exclude .claude/ --exclude .vscode/ --exclude .scc/ --exclude /.envs/
                  --exclude /.scc-kit/ --exclude '*.vsix')
+  for d in "${SECRETS[@]}"; do BASE_EXCLUDES+=(--exclude "$d"); done
   for d in $FETCH_DIRS; do BASE_EXCLUDES+=(--exclude "$d/"); done
   mapfile -t ENVS < <(local_envs)
   for d in "${ENVS[@]}"; do BASE_EXCLUDES+=(--exclude "/$d/"); done
@@ -88,6 +92,16 @@ job_includes() { # '# SCC-INCLUDE: a/ b.csv  # note' lines of SCRIPT -> INCLUDES
         echo "✗ SCC-INCLUDE '$p': must be a path inside the project"; errs=1; continue
       fi
       if [[ ! -e $p ]]; then echo "✗ SCC-INCLUDE $p: not found"; errs=1; continue; fi
+      local s part
+      for part in ${p//\// }; do
+        for s in "${SECRETS[@]}"; do
+          # shellcheck disable=SC2053  # $s is a pattern
+          if [[ $part == ${s%/} ]]; then
+            echo "✗ SCC-INCLUDE $p: looks like credentials or a key ($s), which are never uploaded"
+            errs=1; continue 3
+          fi
+        done
+      done
       for d in $FETCH_DIRS; do
         if [[ $p == "$d" || $p == "$d"/* ]]; then
           echo "✗ SCC-INCLUDE $p: inside $d/, which is never uploaded (it holds results fetched from the SCC)"
@@ -208,7 +222,7 @@ prepare_job() {
   [[ $script != /* && $script != ../* && $script != [A-Za-z]:* ]] || die "job script must be inside this project"
 
   # ---- parse #$ directives ----
-  P=""; cwd=0; buyin=0; hrt=""; t=""; tc=""; slots=1; errs=0
+  P=""; cwd=0; buyin=0; hrt=""; t=""; tc=""; pe=""; slots=1; errs=0
   gpus=""; gpu_c=""; gpu_type=""; gpu_mem=""
   local line r res
   set -f
@@ -221,7 +235,7 @@ prepare_job() {
         -cwd) cwd=1; shift;;
         -t)  t=${2:-};  shift 2 || shift;;
         -tc) tc=${2:-}; shift 2 || shift;;
-        -pe) slots=${3:-1}; shift 3 || shift $#;;
+        -pe) pe=${2:-}; slots=${3:-1}; shift 3 || shift $#;;
         -l)  IFS=, read -ra res <<< "${2:-}"
              for r in "${res[@]}"; do
                case $r in
@@ -257,8 +271,15 @@ prepare_job() {
   [[ $P == "$PROJECT" ]] || { echo "✗ needs '#\$ -P $PROJECT' (found: '${P:-none}')"; errs=1; }
   if [[ $REQUIRE_BUYIN == 1 && $buyin != 1 ]]; then echo "✗ needs '#\$ -l buyin'"; errs=1; fi
   if [[ -z $hrt ]]; then echo "✗ needs an explicit '#\$ -l h_rt=HH:MM:SS'"; errs=1
-  elif (( $(secs "$hrt") < 0 || $(secs "$hrt") > $(secs "$MAX_HRT") )); then echo "✗ h_rt=$hrt exceeds $MAX_HRT"; errs=1; fi
+  elif (( $(secs "$hrt") > 720 * 3600 )); then echo "✗ h_rt=$hrt exceeds 720:00:00, the SCC's longest run time"; errs=1
+  elif (( $(secs "$hrt") < 0 || $(secs "$hrt") > $(secs "$MAX_HRT") )); then echo "✗ h_rt=$hrt exceeds $MAX_HRT"; errs=1
+  elif (( buyin == 0 && $(secs "$hrt") > 12 * 3600 )); then
+    warn "h_rt=$hrt is over 12:00:00: most buy-in nodes only run other groups' jobs of 12 hours or less, so this job waits for the shared nodes"
+  fi
   [[ $slots =~ ^[0-9]+$ ]] || { echo "✗ can't read -pe slots ('$slots')"; errs=1; slots=1; }
+  if [[ $pe == omp ]] && ! (( slots >= 1 && slots <= 28 || slots == 32 || slots == 36 )); then
+    echo "✗ -pe omp $slots: the SCC takes 1 to 28, 32 or 36 cores (RCS recommends 1-4, 8, 16, 28 or 36)"; errs=1
+  fi
 
   ntasks=1
   if [[ -n $t ]]; then

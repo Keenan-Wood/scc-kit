@@ -25,11 +25,12 @@ Windows. All other commands need fcntl, i.e. WSL/Linux.
 
 The loop polls `scc queue` at one of three rates, counted from its last
 automatic poll (`last_auto_poll`), whichever comes first:
-  every QUEUE_POLL_SEC (60 s)  while a job waits in the queue, to catch it starting;
+  every QUEUE_POLL_SEC (60 s)  while a job waits in the queue, to catch it starting, for the
+                               first 10 min after its submit; every 5 min after that;
   every 5 min                  from 4 min before the earliest expected end;
   every LONG_POLL_MIN (15 min) otherwise (0 = off).
 There is only ever one loop (watch.lock). A new submission only changes the record, which
-the loop notices within seconds; a queued job then brings it back to the 1-minute rate.
+the loop notices within seconds; a newly queued job then brings it back to the 1-minute rate.
 Manual `--queue` runs also call `update`, but never change the loop's schedule.
 
 The dashboard (.scc/dashboard.html, from the template data/engine/scc-dashboard.html) and
@@ -77,6 +78,8 @@ FINAL_TASK_STATES = {"ended", "ok", "failed", "stopped"}
 SCALE = float(os.environ.get("SCC_WATCH_SCALE", "1"))
 MIN_INTERVAL = 300 * SCALE      # never poll automatically more often than this
 LEAD = 240 * SCALE              # start polling this long before the expected end
+QUEUE_FAST = 600 * SCALE        # a waiting job is checked every QUEUE_POLL_SEC this long after
+                                # submit, then every MIN_INTERVAL (light on the scheduler)
 TICK = float(os.environ.get("SCC_WATCH_TICK", "30"))
 HEARTBEAT_MAX = max(120, 4 * TICK)   # older heartbeat = watcher gone (Windows-side check)
 RUNNING_STATES = {"r", "t", "Rr", "Rt"}
@@ -382,7 +385,7 @@ def cmd_register(a):
             **script_meta(a.script), "tasks": {},
         }
     print(f" tracked job {a.id}: expected {hms(exp)} ({src}), ends ~{fmt_t(now + exp)}; "
-          f"polled every minute until it starts")
+          f"polled every minute while it waits (every 5 min after 10 min)")
 
 
 def cmd_expect(a):
@@ -576,7 +579,9 @@ POLL_REASONS = {"queue": "a job is waiting to start", "end": "a job may finish s
 
 def next_poll(st, now):
     """(due, reason) of the next automatic poll, or (None, None) with no active jobs.
-    The earliest of: every QUEUE_POLL_SEC while a job waits in the queue; every 5 min from
+    The earliest of: every QUEUE_POLL_SEC while a job waits in the queue (for its first
+    QUEUE_FAST after submit; every 5 min after that, so long waits don't load the
+    scheduler); every 5 min from
     LEAD before the earliest expected end; every LONG_POLL_MIN. All are counted from the
     last automatic poll. A closed SSH session slows every rate to 5 min."""
     active = [j for j in st["jobs"].values() if j["state"] != "finished"]
@@ -588,8 +593,10 @@ def next_poll(st, now):
     options = [(max(end, last + MIN_INTERVAL), "end")]
     if long_s > 0:
         options.append((last + long_s, "long"))
-    if any(waiting(j) for j in active):
-        options.append((last + queue_s, "queue"))
+    waits = [j for j in active if waiting(j)]
+    if waits:
+        fresh = any(now - (j.get("submitted") or 0) < QUEUE_FAST for j in waits)
+        options.append((last + (queue_s if fresh else max(queue_s, MIN_INTERVAL)), "queue"))
     cancelled = [j["cancelled_at"] for j in active if j.get("cancelled_at")]
     if cancelled:                   # a qdel'd job leaves within moments: look again soon
         options.append((max(min(cancelled) + 120 * SCALE, last + queue_s), "cancel"))
@@ -723,7 +730,8 @@ def cmd_watch(a):
         print("watcher already running")
         return
     queue_s, long_s = poll_settings()
-    log(f"watcher started (pid {os.getpid()}; polls every {queue_s:.0f} s while a job waits, "
+    log(f"watcher started (pid {os.getpid()}; polls every {queue_s:.0f} s while a job waits "
+        f"(every {max(queue_s, MIN_INTERVAL):.0f} s once it has waited {QUEUE_FAST:.0f} s), "
         f"every {MIN_INTERVAL:.0f} s from {LEAD:.0f} s before an expected end, "
         f"else every {long_s:.0f} s)")
     try:

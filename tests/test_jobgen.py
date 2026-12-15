@@ -260,3 +260,56 @@ def test_submit_py_generates_then_prechecks_nothing_remote(proj, scc, env):
     check = json.loads((proj / ".scc" / "submit-check.json").read_text())
     assert check["script"] == "jobs/sweep.sh" and any(p.startswith("array 10 tasks") for p in check["points"])
     assert "scc submit 'jobs/sweep.sh'" in r.stdout
+
+
+def test_scc_core_and_gpu_time_limits(cfg):
+    with pytest.raises(SpecError, match="1 to 28, 32 or 36"):
+        make_plan(job(minutes=10, cores=30).map("m.py:f", x=range(3)), cfg)
+    cfg.values["limits.max_cores"] = 64
+    assert make_plan(job(minutes=10, cores=32).map("m.py:f", x=range(3)), cfg).cores == 32
+    cfg.values["limits.max_hrt"] = "100:00:00"
+    p = make_plan(job(minutes=1200, gpus=1, kind="pool").map("m.py:f", x=range(2)), cfg)
+    assert 40 * 3600 < p.hrt_s <= 48 * 3600                   # 100 h allowed, GPU jobs capped at 48 h
+    with pytest.raises(SpecError, match="48:00:00"):
+        make_plan(job(minutes=2000, gpus=1, kind="pool").map("m.py:f", x=range(2)), cfg)
+    with pytest.raises(SpecError, match="48:00:00"):
+        make_plan(job(minutes=10, gpus=1, h_rt="60:00:00").map("m.py:f", x=range(3)), cfg)
+
+
+HAND = """#!/bin/bash -l
+#$ -P lab
+#$ -N hand
+#$ -cwd
+{extra}
+echo hi
+"""
+
+
+@needs_linux
+@pytest.mark.parametrize("extra,ok,text", [
+    ("#$ -l h_rt=13:00:00", True, "over 12:00:00"),
+    ("#$ -l h_rt=800:00:00", False, "720:00:00"),
+    ("#$ -l h_rt=01:00:00\n#$ -pe omp 30", False, "1 to 28, 32 or 36"),
+    ("#$ -l h_rt=01:00:00\n#$ -pe omp 36", True, "checks passed"),
+    ("#$ -l h_rt=50:00:00\n#$ -l gpus=1\n#$ -l gpu_c=7.0", False, "48:00:00"),
+    ("#$ -l h_rt=01:00:00\n# SCC-INCLUDE: conf/.env", False, "credentials"),
+])
+def test_check_applies_scc_limits(proj, scc, extra, ok, text):
+    scc(proj, "config", "set", "--user", "limits.max_hrt", "720:00:00")
+    (proj / "jobs").mkdir(exist_ok=True)
+    (proj / "conf").mkdir(exist_ok=True)
+    (proj / "conf" / ".env").write_text("TOKEN=x\n")
+    (proj / "jobs" / "hand.sh").write_text(HAND.format(extra=extra))
+    r = scc(proj, "preview", "jobs/hand.sh", check=False)
+    assert (r.returncode == 0) == ok and text in r.stdout + r.stderr, r.stdout + r.stderr
+
+
+@needs_linux
+def test_credentials_never_uploaded(proj, scc):
+    (proj / ".env").write_text("TOKEN=x\n" * 100_000)      # the largest files: the preview lists
+    (proj / "deploy.pem").write_text("x\n" * 100_000)       # the five largest it would upload
+    (proj / "jobs").mkdir(exist_ok=True)
+    (proj / "jobs" / "hand.sh").write_text(HAND.format(extra="#$ -l h_rt=01:00:00"))
+    r = scc(proj, "preview", "jobs/hand.sh", check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert ".env" not in r.stdout and "deploy.pem" not in r.stdout

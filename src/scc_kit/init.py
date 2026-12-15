@@ -95,6 +95,22 @@ def legacy_conf(root: Path) -> dict:
     return out
 
 
+def restricted_problem(cfg) -> str | None:
+    """remote_dir under /restricted/ is reachable only through scc4.bu.edu (BU's rule for
+    Confidential data); a host alias that leads elsewhere can't use it."""
+    from .config import RESTRICTED_LOGIN
+    if not str(cfg["remote_dir"]).startswith("/restricted/"):
+        return None
+    alias = cfg["host"]
+    hostname = ssh_hosts().get(alias, {}).get("hostname", alias).lower()
+    if hostname in (RESTRICTED_LOGIN, RESTRICTED_LOGIN.split(".")[0]):
+        return None
+    return (f"remote_dir {cfg['remote_dir']} is under /restricted/, which BU makes reachable only through "
+            f"{RESTRICTED_LOGIN}, but host '{alias}' connects to {hostname}. Use a Host block with "
+            f"HostName {RESTRICTED_LOGIN} (scc config set host ALIAS), or a /projectnb/ folder for "
+            "Public and Internal data")
+
+
 def ssh_hosts() -> dict[str, dict]:
     """Host blocks of ~/.ssh/config: {alias: {hostname, user, keepalive}}."""
     p = Path("~/.ssh/config").expanduser()

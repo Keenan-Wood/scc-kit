@@ -166,7 +166,7 @@ test('recent: fetched jobs older than 24 h drop out, unfetched stay', () => {
   assert.deepEqual(summarize(rec(old, unf)).recent.map(v => v.job.id), ['16']);
 });
 
-test('polling: every minute while a job waits, 5 min near an end, else 15 min', () => {
+test('polling: every minute while a job starts waiting, 5 min after 10 min or near an end, else 15 min', () => {
   const at = (r, o) => { const m = summarize(r, o); return [m.nextDue - NOW, m.pollReason]; };
   const queued = job('40', { submitted: NOW - 100, expected_end: NOW + 3 * 3600 });
   const running = job('41', { state: 'r', tasks_running: 1, tasks_queued: 0, start: NOW - 600, expected_end: NOW + 3 * 3600 });
@@ -176,6 +176,9 @@ test('polling: every minute while a job waits, 5 min near an end, else 15 min', 
   assert.deepEqual(at(polled(100, running)), [800, 'long']);                 // 15 min after it
   assert.deepEqual(at(polled(100, ending)), [200, 'end']);                   // 5 min after it
   assert.deepEqual(at(polled(30, running, queued)), [30, 'queue']);          // a second job waiting wins
+  const longWait = job('46', { submitted: NOW - 3600, expected_end: NOW + 3 * 3600 });
+  assert.deepEqual(at(polled(30, longWait)), [270, 'queue']);               // waiting > 10 min: 5 min
+  assert.deepEqual(at(polled(30, longWait, queued)), [30, 'queue']);        // a fresh one keeps 1 min
   assert.deepEqual(at(polled(100, job('43', { state: 'hqw', expected_end: NOW + 3 * 3600 }))), [800, 'long']);   // held: not waiting
   assert.deepEqual(at(polled(100, job('44', { state: 'Eqw', expected_end: NOW + 3 * 3600 }))), [800, 'long']);   // error: not waiting
   assert.deepEqual(at({ ...polled(30, queued), session_closed: NOW - 60 }), [270, 'queue']);  // 5 min
@@ -184,7 +187,7 @@ test('polling: every minute while a job waits, 5 min near an end, else 15 min', 
   assert.deepEqual(at(polled(30, { ...running, cancelled_at: NOW - 10 })), [110, 'cancel']);
   assert.equal(summarize(rec(job('45', { state: 'finished', finished_at: NOW }))).nextDue, null);
   const tip = ui.tooltip(summarize(polled(30, queued), { heartbeat: NOW - 5 }), 'P');
-  assert.match(tip, /watcher running · next poll .* · every minute until queued jobs start/);
+  assert.match(tip, /watcher running · next poll .* · often while a job waits to start/);
 });
 
 test('parsePolling reads QUEUE_POLL_SEC and LONG_POLL_MIN, with defaults', () => {

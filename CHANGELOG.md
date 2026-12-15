@@ -28,6 +28,13 @@ The kit becomes an installable package, `scc-kit`, with the `scc` command (insta
   - adds Open/Show Settings, Set Up Project, Check Setup and New Job, a getting-started walkthrough, and an install prompt when `scc` is missing.
 - **`.scc/status.txt`** holds the `scc status` text and is rewritten on every change.
 - **`scc doctor`** checks the computer and the project.
+- **BU's SCC rules, checked whatever the settings say:**
+  - h_rt at most 720:00:00, and 48:00:00 for GPU jobs (`scc new` caps generated jobs there); a warning when h_rt is over 12:00:00 without `-l buyin`;
+  - `-pe omp` with 1 to 28, 32 or 36 cores;
+  - a `remote_dir` under `/restricted/` only through `scc4.bu.edu`;
+  - credentials and keys (`.env`, `.ssh/`, `*.pem`, SSH keys, …) are never uploaded.
+- **Lighter polling:** a job waiting to start is checked every minute for its first 10 minutes, then every 5 minutes.
+- **README:** data rules for the SCC, and where to get help from BU Research Computing.
 
 ## 0.6 and earlier
 

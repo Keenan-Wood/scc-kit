@@ -21,9 +21,9 @@ const ICON = {
   cancelling: '$(circle-slash)', cancelled: '$(circle-slash)', stopped: '$(debug-pause)',
 };
 const NO_WATCHER = '$(debug-disconnect)';
-/** Why the watcher polls when it does (model.nextPoll; as POLL_REASONS in scc_jobs.py). */
+/** Why the watcher polls when it does (model.nextPoll; as POLL_REASONS in jobs.py). */
 const POLL_REASON = {
-  queue: 'every minute until queued jobs start', end: 'every 5 min near an expected end',
+  queue: 'often while a job waits to start', end: 'every 5 min near an expected end',
   long: 'routine check', cancel: 'a cancelled job is leaving',
 };
 const BAR = 10;

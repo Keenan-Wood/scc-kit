@@ -41,7 +41,8 @@ KEYS: dict[str, Key] = {
     "limits.shared_gpus": Key(int, 2, "GPUs per user at once in the shared GPU queues (SCC quota)", "user",
                               "SHARED_GPUS"),
     "limits.max_cores_per_gpu": Key(int, 8, "most cores per GPU", "user", "MAX_CORES_PER_GPU"),
-    "polling.queue_sec": Key(int, 60, "poll every this many seconds while a job waits to start", "user",
+    "polling.queue_sec": Key(int, 60, "poll this often (s) in a job's first 10 min of waiting to start; then every 5 min",
+                             "user",
                              "QUEUE_POLL_SEC"),
     "polling.long_min": Key(int, 15, "routine poll interval in minutes (0 = only near expected ends)",
                             "user", "LONG_POLL_MIN"),
@@ -69,6 +70,19 @@ KEYS: dict[str, Key] = {
                        "project", "RESUME_EXIT"),
 }
 SECTIONS = ("limits", "polling", "job")
+
+# SCC rules from BU Research Computing's documentation (Running Jobs, GPU Computing, Project
+# Disk Space); the checks and the job generator apply them whatever the settings say.
+SCC_MAX_HRT = "720:00:00"     # longest h_rt on shared nodes (single-core and -pe omp jobs)
+GPU_MAX_HRT = "48:00:00"      # longest h_rt for GPU jobs on shared nodes
+BUYIN_HRT = "12:00:00"        # most buy-in nodes run other groups' jobs only up to this
+OMP_CORES = frozenset([*range(1, 29), 32, 36])   # what '-pe omp N' accepts
+RESTRICTED_LOGIN = "scc4.bu.edu"  # the only login node for /restricted (Confidential data)
+
+
+def hrt_seconds(text: str) -> int:
+    h, m, s = (int(x) for x in text.split(":"))
+    return h * 3600 + m * 60 + s
 PROJECT_FILE = "scc.toml"
 PYPROJECT = "pyproject.toml"
 TOOL_TABLE = "tool.scc"
@@ -208,8 +222,11 @@ def check(key: str, v: Any) -> str | None:
         return f"must be one of {', '.join(k.choices)}"
     if key == "limits.max_hrt" and not re.fullmatch(r"\d{1,3}:[0-5]\d:[0-5]\d", v):
         return "expected H:MM:SS, e.g. 12:00:00"
+    if key == "limits.max_hrt" and hrt_seconds(v) > hrt_seconds(SCC_MAX_HRT):
+        return f"the SCC's longest h_rt is {SCC_MAX_HRT} (GPU jobs: {GPU_MAX_HRT})"
     if key == "remote_dir" and v and not re.match(r"^/(projectnb|restricted|project)/\S+$", v):
-        return "expected a path under /projectnb/ (or /restricted/), e.g. /projectnb/lab/you/project"
+        return ("expected a path under /projectnb/ or /project/ (/restricted/ for Confidential data), "
+                "e.g. /projectnb/lab/you/project")
     if key == "job.gpu_c" and v and not re.fullmatch(r"\d+(\.\d+)?", v):
         return "expected a compute capability such as 7.0"
     if key == "job.mem_per_core" and v and not re.fullmatch(r"\d+[MG]", v):

@@ -80,6 +80,10 @@ def run() -> int:
             fail("remote_dir isn't set", "scc config set remote_dir /projectnb/LAB/YOU/PROJECT")
         else:
             ok(f"remote_dir {cfg['remote_dir']}")
+            from .init import restricted_problem
+            problem = restricted_problem(cfg)
+            if problem:
+                fail(problem, "see the README, Data on the SCC")
         from .cli import _ver, stamp_of
         stamp = stamp_of(root)
         if stamp is None:

@@ -9,7 +9,13 @@
 #   No '!' re-includes. For an ignored input that one job needs, put
 #   '# SCC-INCLUDE: path' in that job script instead.
 # Always skipped, no need to list: .git/ .venv/ (and any Python env) __pycache__/
-# node_modules/ .claude/ .vscode/ .scc/ .scc-kit/ *.vsix and the fetch_dirs (results/ logs/).
+# node_modules/ .claude/ .vscode/ .scc/ .scc-kit/ *.vsix and the fetch_dirs (results/ logs/),
+# and credentials: .env .env.* .ssh/ .aws/ .gnupg/ .netrc .git-credentials .pypirc *.pem *.key
+# *.p12 *.pfx id_rsa* id_dsa* id_ecdsa* id_ed25519*.
+#
+# Data: BU allows only Public and Internal data under /projectnb and /project. Restricted Use
+# data (e.g. HIPAA) may not be stored on the SCC at all; Confidential data only under
+# /restricted/, through scc4.bu.edu. List anything else here (README: Data on the SCC).
 #
 # Check the effect with:  scc preview jobs/NAME.sh   (shows the upload set)
 

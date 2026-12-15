@@ -36,7 +36,8 @@ Current settings (`scc config` shows them all, with where each comes from): proj
 ## Required directives (every job)
 - `-P @@PROJECT@@`, `-cwd`, an explicit `-l h_rt` of @@MAX_HRT@@ or less@@BUYIN_RULE@@.
 - h_rt ≈ 1.5 × the expected time + 15 minutes. Keep the file ending with a newline.
-- Request only the cores the code uses (`-pe omp N`, `OMP_NUM_THREADS=$NSLOTS`), and make sure it uses no more.
+- Request only the cores the code uses (`-pe omp N`, N from 1 to 28, 32 or 36; `OMP_NUM_THREADS=$NSLOTS`), and make sure it uses no more: the SCC stops jobs that use more processors than requested.
+- The SCC's own limits hold whatever the settings say: h_rt at most 720:00:00, and 48:00:00 for GPU jobs. Without `-l buyin`, h_rt over 12:00:00 keeps a job off most buy-in nodes.
 - Fill in `# SUMMARY:`, `# EST:`, `# EXPECT: H:MM:SS` (total wall time, first task start to last task end, including waves set by -tc; the polling loop uses it) and `# DESCRIPTION:` lines (purpose, key parameters, what to look for in the results; one paragraph per line; no secrets; shown only on my dashboard). If the run time is unknown, propose a pilot first (conservative h_rt, or 3:00:00).
 
 ## Arrays
@@ -56,6 +57,11 @@ Current settings (`scc config` shows them all, with where each comes from): proj
 
 ## Python on the SCC
 - Jobs never use a local venv. For uv projects, submit prepares the SCC env from `uv.lock` once per lockfile and passes it as `SCC_ENV`; keep the `SCC_ENV` block and call plain `python`/`python3` (never `uv run`/`uv sync`, no env builds in jobs). Without `uv.lock`, build one under `flock` from a requirements file as `scc new --example fetch_test` does.
+
+## Data (BU rules)
+- Only Public and Internal data may be uploaded to `/projectnb` or `/project`. Confidential data only under `/restricted/`, through `scc4.bu.edu`; Restricted Use data (e.g. HIPAA, identifiable health information) never goes to the SCC.
+- Before a job reads data whose classification you don't know (patient, human-subjects, licensed or third-party data), ask me rather than uploading it; keep such data out of the upload with `.sccignore`.
+- Never put credentials, tokens or keys in jobs, arguments or uploaded files; the kit refuses to upload common credential files.
 
 ## Uploads (keep REMOTE_DIR small)
 - Submitting mirrors the project to REMOTE_DIR, minus `.sccignore` and built-in rules (`.git`, Python envs, `.scc/`, `results/`, `logs/`, …). Uploads never delete anything on the SCC.

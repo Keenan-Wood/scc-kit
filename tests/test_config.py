@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 
@@ -34,6 +35,8 @@ def test_set_keeps_comments_and_validates(proj, scc):
     assert out["values"]["limits.max_tc"] == 8 and out["values"]["remote_dir"].endswith("/other")
     bad = scc(proj, "config", "set", "limits.max_hrt", "13h", check=False)
     assert bad.returncode == 2 and "H:MM:SS" in bad.stderr
+    bad = scc(proj, "config", "set", "limits.max_hrt", "800:00:00", check=False)
+    assert bad.returncode == 2 and "720:00:00" in bad.stderr
     bad = scc(proj, "config", "set", "remote_dir", "/home/me", check=False)
     assert bad.returncode == 2 and "/projectnb" in bad.stderr
     bad = scc(proj, "config", "set", "nonsense", "1", check=False)
@@ -77,3 +80,16 @@ def test_engine_env():
     cfg = config.load(None, env={})
     e = cfg.engine_env()
     assert e["MAX_HRT"] == "12:00:00" and e["FETCH_DIRS"] == "results logs" and e["REQUIRE_BUYIN"] == "0"
+
+
+def test_restricted_dir_needs_scc4(proj, scc, env):
+    home = Path(env["HOME"])
+    (home / ".ssh").mkdir()
+    (home / ".ssh" / "config").write_text("Host scc\n  HostName scc1.bu.edu\nHost scc4\n  HostName scc4.bu.edu\n")
+    scc(proj, "config", "set", "remote_dir", "/restricted/projectnb/lab/me/proj")
+    (proj / "jobs").mkdir(exist_ok=True)
+    bad = scc(proj, "preview", "jobs/none.sh", check=False)
+    assert bad.returncode == 2 and "scc4.bu.edu" in bad.stderr
+    scc(proj, "config", "set", "host", "scc4")
+    r = scc(proj, "preview", "jobs/none.sh", check=False)
+    assert "scc4.bu.edu" not in r.stderr

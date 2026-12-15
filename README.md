@@ -9,6 +9,8 @@
 
 Each job is checked first, and nothing is uploaded or submitted until you confirm it. Claude Code can prepare jobs for you, but it can't submit them.
 
+The kit follows BU Research Computing's published rules for the SCC; for anything about the cluster itself (accounts, projects, quotas, software, policies), see [Help from BU Research Computing](#help-from-bu-research-computing).
+
 - [Install (once per computer)](#install-once-per-computer)
 - [Set up a project](#set-up-a-project)
 - [Daily use](#daily-use)
@@ -16,9 +18,10 @@ Each job is checked first, and nothing is uploaded or submitted until you confir
 - [Configuration](#configuration)
 - [Commands](#commands)
 - [Job types and rules](#job-types-and-rules), [GPU jobs](#gpu-jobs), [Worker pools and checkpoints](#worker-pools-and-checkpoints)
-- [Uploads](#uploads-and-sccignore), [Python environments](#python-environments)
+- [Data on the SCC](#data-on-the-scc), [Uploads](#uploads-and-sccignore), [Python environments](#python-environments)
 - [Following jobs](#following-jobs), [After sleep or a restart](#after-sleep-or-a-restart), [Cancelling](#cancelling-a-job)
-- [Claude Code](#claude-code), [Upgrading](#upgrading), [Migrating from scc-install](#migrating-from-scc-install), [Developing the kit](#developing-the-kit)
+- [Claude Code](#claude-code), [Upgrading](#upgrading), [Migrating from scc-install](#migrating-from-scc-install)
+- [Help from BU Research Computing](#help-from-bu-research-computing), [Developing the kit](#developing-the-kit)
 
 ## Install (once per computer)
 
@@ -206,13 +209,13 @@ Any setting can go in either file. The "usual home" below is only where `scc ini
 | `host` | `"scc"` | your defaults | SSH Host alias for the SCC in ~/.ssh/config |
 | `project` | `""` | your defaults | your lab's SCC project, used as `#$ -P` in every job |
 | `require_buyin` | `false` | your defaults | job scripts must request `-l buyin` |
-| `limits.max_hrt` | `"12:00:00"` | your defaults | longest h_rt allowed (H:MM:SS) |
+| `limits.max_hrt` | `"12:00:00"` | your defaults | longest h_rt allowed (H:MM:SS; at most 720:00:00) |
 | `limits.max_tc` | `16` | your defaults | most array tasks running at once (-tc) |
 | `limits.max_cores` | `32` | your defaults | -tc × cores per task must not exceed this |
 | `limits.max_gpus` | `4` | your defaults | most GPUs at once: per job, and -tc × GPUs per task |
 | `limits.shared_gpus` | `2` | your defaults | GPUs per user at once in the shared GPU queues (SCC quota) |
 | `limits.max_cores_per_gpu` | `8` | your defaults | most cores per GPU |
-| `polling.queue_sec` | `60` | your defaults | poll every this many seconds while a job waits to start |
+| `polling.queue_sec` | `60` | your defaults | poll this often (s) in a job's first 10 minutes of waiting to start; every 5 minutes after that |
 | `polling.long_min` | `15` | your defaults | routine poll interval in minutes (0 = only near expected ends) |
 | `job.cores` | `1` | your defaults | cores per call for generated jobs, unless a job says otherwise |
 | `job.modules` | `["python3"]` | your defaults | modules generated jobs load |
@@ -227,7 +230,9 @@ Any setting can go in either file. The "usual home" below is only where `scc ini
 | `upload_warn_mb` | `500` | project | warn when the upload set is larger than this |
 | `resume_exit` | `3` | project | exit status meaning "saved its work, resubmit to continue" (0 = off) |
 
-Raise `limits.max_hrt` only after checking your buy-in group's time limits. VS Code's own settings for the extension (**Settings → SCC Jobs**):
+Raise `limits.max_hrt` only after checking your buy-in group's time limits. The SCC's own limits apply whatever it says: h_rt up to 720 hours on shared nodes and 48 hours for GPU jobs, and most buy-in nodes run other groups' jobs only up to 12 hours.
+
+VS Code's own settings for the extension (**Settings → SCC Jobs**):
 - `scc.notifications`: `all`, `failures` or `off`;
 - `scc.autoStartWatcher`;
 - `scc.cliPath`: if `scc` isn't on WSL's login PATH;
@@ -264,12 +269,14 @@ These are what `scc new` applies and what the check enforces. Follow them when y
 - **Single job:** one run that can't be split. Runs longer than 12 hours should [checkpoint](#checkpoints).
 - **Every job:**
   - `-P <project>`, `-cwd`, an explicit `-l h_rt` within `limits.max_hrt`, and `-l buyin` if `require_buyin` is set;
+  - `-pe omp N` with N from 1 to 28, 32 or 36 (RCS recommends 1–4, 8, 16, 28 or 36), and code that uses no more than N cores (`OMP_NUM_THREADS=$NSLOTS`): the SCC stops jobs that use more processors than they requested;
   - h_rt ≈ 1.5 × the expected time + 15 min;
   - the `# SUMMARY:`, `# EST:`, `# EXPECT: H:MM:SS` and `# DESCRIPTION:` lines (the dashboard shows the description);
   - a final newline and LF line endings.
 
 **What the check enforces:**
 - the project, buy-in and h_rt rules above (a missing `-cwd` is only a warning);
+- the SCC's limits, whatever the settings say: h_rt up to 720:00:00 (48:00:00 for GPU jobs), `-pe omp` values, and a warning when h_rt is over 12:00:00 without `-l buyin` (most buy-in nodes won't run it);
 - array limits;
 - GPU rules:
   - whole GPUs within `limits.max_gpus`;
@@ -280,7 +287,8 @@ These are what `scc new` applies and what the check enforces. Follow them when y
   - a warning without `gpu_c`;
 - the pool checks ([below](#what-the-check-step-adds-for-pools));
 - `.sccignore` without `!` lines or CRLF;
-- `# SCC-INCLUDE:` paths that exist and aren't inside `results/` or `logs/`.
+- `# SCC-INCLUDE:` paths that exist, aren't inside `results/` or `logs/`, and aren't credentials or keys;
+- a `remote_dir` under `/restricted/` only with a host that connects to `scc4.bu.edu` (see [Data on the SCC](#data-on-the-scc)).
 
 It can't check that array tasks run at least 10 minutes. That depends on your time estimate, which the `# EST:` line shows on the confirmation screen.
 
@@ -290,7 +298,7 @@ Request GPUs only when the code uses them, in whole GPUs: `-l gpus=N` (`gpus=` i
 - `-l gpus=N` is required for a GPU node.
 - Prefer `-l gpu_c=X.Y` (a minimum compute capability) over `gpu_type`, so jobs can also run on newer GPUs. `gpu_type` takes no memory suffix (`A100`, not `A100-80G`). `-l gpu_memory=#G` sets the minimum memory per GPU.
 - The scheduler sets `CUDA_VISIBLE_DEVICES`; never change it. Code sees its GPUs as devices 0..N-1.
-- Shared GPU jobs run at most 48 h; the kit's 12 h limit is stricter.
+- Shared GPU jobs run at most 48 h. The check refuses longer GPU jobs even if `limits.max_hrt` is raised, and `scc new` caps them there.
 - On the SCC, `qgpus -v` lists GPU types, compute capabilities and availability.
 
 **2 GPUs per user at once.** The SCC's quota `shared_gpu_queue_limits` allows each user at most 2 GPUs at once in the shared GPU queues, whatever `-tc` says. More tasks start only when idle buy-in GPUs (the `*-pub` queues) are free.
@@ -388,11 +396,22 @@ Work that could run past h_rt, or that needs more than 12 hours in total, should
   - `-tc` < `-t` in CPU pools.
 - **Shows** the pool's units, budget, deadline and last-fetched progress.
 
+## Data on the SCC
+
+Submitting copies the project to the SCC, so its data must be allowed there. BU's rules, from [Project disk space](https://www.bu.edu/tech/about/research/computation-blank/file-storage/proj-diskspace/) and the [Data Classification Policy](https://www.bu.edu/policies/data-classification-policy):
+- **Public and Internal data** may go under `/projectnb` and `/project`, from any login node. This is the kit's usual setup.
+- **Confidential data** (e.g. HIPAA limited data sets, dbGaP) only under `/restricted/projectnb` or `/restricted/project`, reached only through `scc4.bu.edu`. To use it, point a `Host` block at `scc4.bu.edu`, set `host` to it and `remote_dir` to the `/restricted/` folder; the kit refuses a `/restricted/` folder with any other host.
+- **Restricted Use data** (e.g. HIPAA, individually identifiable health information) may not be stored on any part of the SCC. Keep it out of the project, or list it in `.sccignore`.
+
+If you aren't sure how your data is classified, ask before uploading it (see [Help](#help-from-bu-research-computing)).
+
+The kit also never uploads credentials or keys, even through `# SCC-INCLUDE:`: `.env`, `.env.*`, `.ssh/`, `.aws/`, `.gnupg/`, `.netrc`, `.git-credentials`, `.pypirc`, `*.pem`, `*.key`, `*.p12`, `*.pfx` and SSH key files (`id_rsa*`, `id_ed25519*`, …).
+
 ## Uploads and .sccignore
 
 Each submit mirrors the project to `remote_dir`, except for:
 - what `.sccignore` lists;
-- the built-in exclusions: `.git/`, every Python environment, `__pycache__/`, `node_modules/`, `.claude/`, `.vscode/`, `.scc/`;
+- the built-in exclusions: `.git/`, every Python environment, `__pycache__/`, `node_modules/`, `.claude/`, `.vscode/`, `.scc/`, and credentials and keys ([above](#data-on-the-scc));
 - the fetch folders (`results/`, `logs/`).
 
 rsync sends only what changed, but **uploads never delete anything on the SCC**. Keep large or unneeded paths out from the start.
@@ -425,7 +444,7 @@ rsync sends only what changed, but **uploads never delete anything on the SCC**.
 - **The job record:** submitting records the job in `.scc/jobs.json` and starts a background watcher (`scc watch`; log `.scc/watch.log`) if none is running.
 - **Expected time:** from the `# EXPECT:` line, or derived from h_rt.
 - **Polling rates:** the watcher checks the queue (`scc queue`) at whichever rate comes first:
-  - every minute while a job waits to start (`polling.queue_sec`);
+  - every minute while a job waits to start (`polling.queue_sec`), for its first 10 minutes; every 5 minutes after that, so jobs that wait hours for a GPU don't keep querying the scheduler;
   - every 5 minutes from 4 minutes before an expected end;
   - every 15 minutes otherwise (`polling.long_min`).
 
@@ -490,6 +509,13 @@ Projects set up by the old `scc-install` have `tools/scc.conf` and copies of the
 - **job scripts:** offers to rewrite job scripts that use `tools/scc_pool.py` to `"$SCC_KIT/scc_pool.py"`.
 
 The job record (`.scc/jobs.json`) carries over unchanged. The old status bar extension is replaced by `scc extension install`; it has the same id.
+
+## Help from BU Research Computing
+
+The kit only prepares, submits and follows jobs. For the SCC itself (accounts and projects, quotas, software and modules, queues and limits, data rules), go to BU Research Computing Services:
+- [Research computing support](https://www.bu.edu/tech/support/research/): documentation for the SCC, including running jobs, GPU computing and file storage.
+- [Tutorial videos and guides](https://www.bu.edu/tech/support/research/training-consulting/rcs-tutorial-videos-and-third-party-tutorials/): RCS tutorials and recommended third-party ones, from Linux basics to batch jobs.
+- **Email** [help@scc.bu.edu](mailto:help@scc.bu.edu) for questions and problems with the cluster. Include the job ID and the log (`logs/`) when a job is involved.
 
 ## Developing the kit
 

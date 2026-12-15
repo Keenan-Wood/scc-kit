@@ -315,7 +315,7 @@ function render() {
       el("div", { class: "legend" }, ["queued", "running", "ok", "failed", "stopped", "ended", "hold"].map(k =>
         el("span", {}, el("span", { class: "sq", bg: COLOR[k] }), LABEL[k]))),
       el("div", {}, "From .scc/jobs.json. Tasks update when the watcher polls the queue: every " +
-        every(P.queue_s || 60) + " while a job waits to start, every 5 min near expected ends" +
+        every(P.queue_s || 60) + " while a job waits to start (every 5 min after 10 min), every 5 min near expected ends" +
         (P.long_s > 0 ? ", every " + every(P.long_s) + " otherwise" : "") +
         ". Run “SCC: my queue” to poll now. This page reloads every 30 s."))].flat());
   setInterval(() => LIVE.forEach(f => f()), 1000);

@@ -109,6 +109,11 @@ def open_project(need_remote: bool = False, need_project: bool = False, quiet: b
         raise SystemExit(err("the SCC project isn't set: scc config set --user project YOUR_LAB", 2))
     if need_remote and not cfg["remote_dir"]:
         raise SystemExit(err("remote_dir isn't set: scc config set remote_dir /projectnb/LAB/YOU/PROJECT", 2))
+    if need_remote or need_project:
+        from .init import restricted_problem
+        problem = restricted_problem(cfg)
+        if problem:
+            raise SystemExit(err(problem, 2))
     stamp = stamp_of(root)
     if not quiet and stamp and _ver(stamp) < _ver(__version__):
         print(f"note: this project's kit files are from scc-kit {stamp}; run `scc init` to update them",
