@@ -35,7 +35,7 @@ def run() -> int:
         else:
             fail(f"{tool} not found", f"sudo apt install {pkg}")
     if not shutil.which("uv"):
-        warn("uv not found on PATH (needed to upgrade the kit: uv tool upgrade scc-kit)",
+        warn("uv not found on PATH (needed to install a newer release of the kit)",
              f"curl -LsSf https://astral.sh/uv/install.sh | sh   (installed from {INSTALL_SOURCE})")
 
     root = config.find_root()
@@ -116,8 +116,15 @@ def run() -> int:
             problem = restricted_problem(cfg)
             if problem:
                 fail(problem, "see the README, Data on the SCC")
+        over = config.project_overrides(cfg)
+        if over:
+            warn(f"this project's settings set {', '.join(over)}, normally yours alone "
+                 f"(an SSH host, project or limits from a repository)",
+                 f"check them in {cfg.project_path}; remove the ones you didn't set")
         from .cli import _ver, stamp_of
         stamp = stamp_of(root)
+        if not (root / ".claude" / "hooks" / "scc-guard.sh").is_file():
+            warn("no Claude Code guard hook (.claude/hooks/scc-guard.sh)", "scc init adds it")
         if stamp is None:
             fail(".claude/scc.md missing", "scc init")
         elif _ver(stamp) < _ver(__version__):

@@ -12,9 +12,9 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
       - name: Tools the engine tests need
@@ -23,7 +23,13 @@ jobs:
         run: uv run --group dev python -m pytest -q
       - name: Extension unit tests
         run: node vscode/test/model.test.js
+      - name: Job-side files keep their Python versions (3.8 in jobs, 3.6 on the login node)
+        run: |
+          uvx vermin --no-tips --violations --eval-annotations -t=3.8- src/scc_kit/pool.py src/scc_kit/run.py
+          uvx vermin --no-tips --violations -t=3.6- src/scc_kit/scc_info.py
+      - name: Engine scripts parse
+        run: for f in src/scc_kit/data/engine/scc-{submit,preview,task,env} src/scc_kit/data/engine/*.sh src/scc_kit/data/templates/*.sh src/scc_kit/data/examples/*.sh; do bash -n "$f" || exit 1; done
       - name: Build the wheel and the VSIX
         run: |
           uv build
-          PYTHONPATH=src python3 -m scc_kit extension build --out dist
+          uv run python -m scc_kit extension build --out dist

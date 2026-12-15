@@ -21,12 +21,42 @@ cd "$SCC_ROOT"
 # shellcheck source=/dev/null
 source "$SCC_ENGINE/scc-lib.sh"       # checks, upload rules, preview (local only)
 JOBS=("$SCC_PY" -m scc_kit.jobs)      # the local job record (scc_kit/jobs.py)
+# rsync: -s keeps the remote shell from reading paths (REMOTE_DIR is checked anyway); uploads
+# drop group/world write (a Windows drive reports every file as 0777)
+RSYNC_UP=(rsync -azs --chmod=Dgo-w,Fgo-w)
 
-fetch() { # copy FETCH_DIRS back; fails if any rsync fails
-  local rc=0
-  for d in $FETCH_DIRS; do
-    mkdir -p "$d"
-    rsync -az "$SCC_HOST:$REMOTE_DIR/$d/" "$d/" || { warn "nothing fetched from $d/"; rc=1; }
+scc_session_ok() { # close a master whose connection died, so the next ssh logs in at once
+  ssh -O check "$SCC_HOST" 2>/dev/null || return 0         # no master: next ssh logs in
+  timeout "${SCC_SESSION_TIMEOUT:-20}" ssh "${SSH_OPTS[@]}" -o BatchMode=yes "$SCC_HOST" true \
+    </dev/null >/dev/null 2>&1 && return 0
+  warn "SCC session not responding (sleep or network change?); closing it - log in again"
+  ssh -O exit "$SCC_HOST" 2>/dev/null || ssh -O stop "$SCC_HOST" 2>/dev/null || true
+}
+
+remote_dir_ok() { # REMOTE_DIR reaches remote commands: only plain path characters, no '..'
+  # (the scc command checks this too; this guards the engine on its own)
+  [[ -n ${REMOTE_DIR:-} ]] || die "remote_dir isn't set: scc config set remote_dir /projectnb/LAB/YOU/PROJECT"
+  [[ $REMOTE_DIR =~ ^/(projectnb|restricted|project)/[A-Za-z0-9._+/-]+$ && /$REMOTE_DIR/ != */../* \
+     && /$REMOTE_DIR/ != */./* && $REMOTE_DIR != *//* ]] \
+    || die "remote_dir '$REMOTE_DIR' must be a plain path under /projectnb, /project or /restricted (letters, digits, . _ + - /)"
+}
+
+fetch_dirs() { # FETCH_DIRS as an array, without glob expansion
+  local IFS=' '; set -f; FETCH=($FETCH_DIRS); set +f
+}
+
+fetch() { # copy FETCH_DIRS back; fails if any rsync fails (a folder not on the SCC yet is empty)
+  local rc=0 d err
+  remote_dir_ok; fetch_dirs
+  for d in "${FETCH[@]}"; do
+    mkdir -p -- "$d"
+    if ! err=$(rsync -azs "$SCC_HOST:$REMOTE_DIR/$d/" "$d/" 2>&1); then
+      if [[ $err == *"$d"*"No such file or directory"* ]]; then
+        echo " (no $d/ on the SCC yet: nothing to fetch)"
+      else
+        printf '%s\n' "$err" >&2; warn "nothing fetched from $d/"; rc=1
+      fi
+    fi
   done
   return $rc
 }
@@ -139,7 +169,7 @@ case "${1:-}" in
     set +e; bash "$SCC_ENGINE/scc-preview" "${1:-}" 2>&1 | tee "$tmp"; rc=${PIPESTATUS[0]}; set -e
     if (( rc == 0 )); then
       "$SCC_PY" - "${1:-}" "$tmp" .scc/submit-check.json <<'PY'
-import json, sys, time
+import json, os, sys, time
 script, out, dst = sys.argv[1:4]
 keep = (" SUMMARY", " project", " array", " single job", " GPUs", " expected", " upload set",
         " + SCC-INCLUDE", " python env", " pool")
@@ -152,6 +182,7 @@ for line in open(out, encoding="utf-8", errors="replace"):
         points.append(line.strip())
 with open(dst, "w", encoding="utf-8") as f:
     json.dump({"script": script.replace(chr(92), "/"), "at": time.time(),
+               "to": os.environ.get("SCC_HOST", "") + ":" + os.environ.get("REMOTE_DIR", ""),
                "points": points, "warnings": warnings}, f, ensure_ascii=False)
 PY
       echo "→ confirm in the picker at the top of VS Code (or in a terminal: scc submit '${1:-}')"
@@ -161,6 +192,7 @@ esac
 
 yes=0
 if [[ ${1:-} == --yes ]]; then yes=1; shift; fi   # confirmed already (VS Code picker)
+remote_dir_ok                       # before anything reaches the SCC
 prepare_job "${1:-}"                # dies on errors; shows the upload set
 
 scc_session_ok                      # a dead session would hang the next ssh ~15 min
@@ -173,12 +205,15 @@ fi
 # The kit's own files for jobs (scc_pool.py, scc_run.py) and the login node (scc-env) go to
 # REMOTE_DIR/.scc-kit/<version>/, apart from the project; jobs find them through $SCC_KIT.
 kitdir=$REMOTE_DIR/.scc-kit/$SCC_KIT_VERSION
-ssh "${SSH_OPTS[@]}" "$SCC_HOST" "mkdir -p $(printf %q "$REMOTE_DIR") $(printf %q "$kitdir")"
-rsync -az "${EXCLUDES[@]}" ./ "$SCC_HOST:$REMOTE_DIR/"
+fetch_dirs                          # made now, so a fetch finds them even if a job writes none
+mkdirs="$(printf %q "$REMOTE_DIR") $(printf %q "$kitdir")"
+for d in "${FETCH[@]}"; do mkdirs+=" $(printf %q "$REMOTE_DIR/$d")"; done
+ssh "${SSH_OPTS[@]}" "$SCC_HOST" "mkdir -p $mkdirs" || die "couldn't create $REMOTE_DIR on the SCC; job not submitted"
+"${RSYNC_UP[@]}" "${EXCLUDES[@]}" ./ "$SCC_HOST:$REMOTE_DIR/" || die "upload failed; job not submitted"
 for p in "${INCLUDES[@]}"; do      # ignored paths this job needs (# SCC-INCLUDE:)
-  rsync -azR "${BASE_EXCLUDES[@]}" "$p" "$SCC_HOST:$REMOTE_DIR/"
+  "${RSYNC_UP[@]}" -R "${BASE_EXCLUDES[@]}" -- "$p" "$SCC_HOST:$REMOTE_DIR/" || die "upload of $p failed; job not submitted"
 done
-rsync -a "$SCC_KIT_STAGE/" "$SCC_HOST:$kitdir/"
+"${RSYNC_UP[@]}" "$SCC_KIT_STAGE/" "$SCC_HOST:$kitdir/" || die "upload of the kit files failed; job not submitted"
 qsub_vars="SCC_KIT=$kitdir,SCC_RESUME_EXIT=$RESUME_EXIT,SCC_MAX_HRT=$MAX_HRT"
 hold="" build_id="" build_new=""
 if [[ -n $ENV_KEY ]]; then
@@ -199,9 +234,10 @@ if [[ -n $ENV_KEY ]]; then
   [[ -z $build_id || $build_id =~ ^[0-9]+$ ]] || die "python env setup gave a bad build job ID ('$envline')"
   qsub_vars+=",SCC_ENV=$envpath"
 fi
-[[ $qsub_vars != *[[:space:]\'\"]* ]] || die "REMOTE_DIR must not contain spaces or quotes"
-qsub_env="-v $qsub_vars"
-out=$(ssh "${SSH_OPTS[@]}" "$SCC_HOST" "cd $(printf %q "$REMOTE_DIR") && mkdir -p logs && qsub $hold $qsub_env $(printf %q "$script")")
+# NAME=value pairs of plain path characters only (no shell or -v syntax: , is the separator)
+[[ $qsub_vars =~ ^[A-Za-z0-9_=/.+,:-]+$ ]] \
+  || die "unexpected characters in the job's settings ('$qsub_vars'); job not submitted"
+out=$(ssh "${SSH_OPTS[@]}" "$SCC_HOST" "cd $(printf %q "$REMOTE_DIR") && mkdir -p logs && qsub $hold -v $(printf %q "$qsub_vars") $(printf %q "$script")")
 echo "$out"
 mkdir -p .scc
 ver=$(git rev-parse --short HEAD 2>/dev/null || echo nogit)

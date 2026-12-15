@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.0.1
+
+Fixes from an independent code review: failures now show as failures, nothing is lost quietly, and the safety promises match what the code enforces.
+
+- **Failures are no longer reported as success.**
+  - A pool worker exits 1 when units failed out, or when its own units failed and none finished, so the task shows as failed, not ok; the log says "N unit(s) failed".
+  - The array template and the `sum_test` and `fetch_test` examples exit 1 if a command failed and 3 if one stopped (they always exited 0).
+  - An `h_rt` the check can't read is an error; `100::0` (100 hours, as SGE reads it) no longer slips past every time limit.
+- **Nothing is lost quietly.**
+  - A corrupt `.scc/jobs.json` is never replaced by an empty record: the last good copy (`jobs.json.bak`) is restored and the bad file kept aside, or nothing is written until you fix it.
+  - Settings edits go through tomlkit (the kit's first dependency): `scc config set` no longer writes into a following `[[tool.uv.index]]` table, and `scc init` fills an empty `[tool.scc]` instead of adding a second one. Every edit is checked after writing.
+  - Files are written through unique, fsynced temporary files; a symlinked settings file keeps its link.
+  - `scc_pool.py release` refuses an empty or `..` key (an unset `$CASE` deleted every claim).
+  - `scc_run.py` exits with `resume_exit` (it always used 3) and prints `SystemExit("message")`.
+  - qstat and qacct times are read in the SCC's time zone (`scc_tz`, default America/New_York), not this computer's.
+  - `scc new --dry-run` writes nothing, and a failed `scc new` no longer blocks running it again.
+- **Uploads and remote commands.**
+  - `remote_dir` must be a plain path (letters, digits, `. _ + - /`, no `..`), checked by the CLI and again by the engine before any ssh; the `qsub -v` list is quoted and rsync runs with `--protect-args`.
+  - `fetch_dirs` and `job.modules` are checked too; a project's settings file that sets your host, project or limits is flagged on every command that reaches the SCC, and by `scc doctor`.
+  - Only the top-level `results/` and `logs/` are kept back from uploads (a nested `src/pkg/results/` is code); the fetch folders are created at submit, and a missing one fetches as empty.
+  - Many more credential files are never uploaded, matched in any case; uploads drop group and world write permission.
+  - `scc config set host` refuses a host with no `Host` block.
+- **Claude Code.**
+  - `scc new` and `scc preview` now ask first (on a spec they run its Python), as do edits to `scc.toml`.
+  - A guard hook, `.claude/hooks/scc-guard.sh`, blocks commands that reach the SCC however they're written (any path, `uv run`, `python -m scc_kit`, `wsl.exe -e`, `bash -c`); quoted text and here-documents pass.
+  - Only `jobs/NAME.py` files are run as specs.
+  - The README and `.claude/scc.md` say what this does and doesn't guarantee.
+- **VS Code extension.**
+  - The submit picker starts on **Don't submit** and shows the destination; the cancel dialog's buttons are **Delete job (qdel)** and **Keep job**.
+  - Ctrl+Alt+S works only on `jobs/*.sh` and `jobs/*.py`; Ctrl+Alt+Q and the macOS binding are gone (AltGr layouts type through them).
+  - `scc.cliPath` and `scc.installSource` are user settings only; the test hooks exist only in tests.
+  - Tasks started from Run Task keep WSL running too; a Python project without `[tool.scc]` no longer starts WSL; profile banners no longer break Open Settings; a malformed record no longer freezes the status bar; CLI start-up failures say what went wrong; the extension never offers a downgrade.
+- **Releases.** Installs are pinned to a release tag (`…/scc-kit@v1.0.1`), never the default branch; workflow actions are pinned to commit SHAs, with Dependabot. CI fails instead of skipping engine tests, and checks the job-side files' Python versions.
+
 ## 1.0.0
 
 The kit becomes an installable package, `scc-kit`, with the `scc` command (installed in WSL with `uv tool install`) and the SCC Jobs VS Code extension bundled at the same version. It replaces `scc-install`, which copied the kit into every project.

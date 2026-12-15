@@ -4,10 +4,12 @@ The ``scc`` command (``scc_kit.cli``) is the entry point. ``Job`` (``scc_kit.job
 job scripts from Python functions or shell commands; see ``scc new --help``.
 """
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 # Where `uv tool install` gets the kit (shown by `scc doctor`, the README and the extension's
-# install prompt): the GitHub repo, over HTTPS.
-INSTALL_SOURCE = "git+https://github.com/Keenan-Wood/scc-kit"
+# install prompt): this version's release tag on GitHub, over HTTPS, so an install or upgrade
+# gets a tested release, never whatever is on the default branch.
+REPO = "git+https://github.com/Keenan-Wood/scc-kit"
+INSTALL_SOURCE = f"{REPO}@v{__version__}"
 
 
 def __getattr__(name):            # lazy: `import scc_kit` stays cheap for the CLI

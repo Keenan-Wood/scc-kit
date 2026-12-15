@@ -613,8 +613,21 @@ def render(job: Job, plan: Plan, cfg, spec: str) -> tuple[str, str, str]:
 
 
 # ---------------------------------------------------------------- spec files
+def check_spec_path(path: Path, root: Path) -> None:
+    """A spec is Python that scc runs: only files directly in the project's jobs/ folder are
+    taken, never another .py (e.g. a module open in the editor when Ctrl+Alt+S is pressed)."""
+    try:
+        rel = path.resolve().relative_to(root.resolve())
+    except ValueError:
+        raise SpecError(f"{path}: a job spec must be in this project's jobs/ folder") from None
+    if len(rel.parts) != 2 or rel.parts[0] != "jobs" or rel.suffix != ".py":
+        raise SpecError(f"{rel.as_posix()}: job specs are jobs/NAME.py files; scc runs a spec's Python, so it "
+                        "only takes them from jobs/")
+
+
 def load_spec(path: Path, root: Path) -> list[Job]:
-    """Run a spec file and return the Jobs it made."""
+    """Run a spec file (jobs/NAME.py only) and return the Jobs it made."""
+    check_spec_path(path, root)
     _REGISTRY.clear()
     sys.path.insert(0, str(root))
     try:

@@ -1,6 +1,7 @@
 import json
 import re
 import time
+from pathlib import Path
 
 import pytest
 
@@ -310,6 +311,13 @@ echo hi
     ("#$ -l h_rt=01:00:00\n#$ -pe omp 36", True, "checks passed"),
     ("#$ -l h_rt=50:00:00\n#$ -l gpus=1\n#$ -l gpu_c=7.0", False, "48:00:00"),
     ("#$ -l h_rt=01:00:00\n# SCC-INCLUDE: conf/.env", False, "credentials"),
+    # h_rt forms SGE accepts, or doesn't: never a silent pass (review E-6)
+    ("#$ -l h_rt=100::0", True, "over 12:00:00"),            # 100 h: SGE reads empty fields as 0
+    ("#$ -l h_rt=800::", False, "720:00:00"),
+    ("#$ -l h_rt=50::\n#$ -l gpus=1\n#$ -l gpu_c=7.0", False, "48:00:00"),
+    ("#$ -l h_rt=1:30", False, "can't read h_rt=1:30"),
+    ("#$ -l h_rt=soon", False, "can't read h_rt=soon"),
+    ("#$ -l h_rt=7200", True, "checks passed"),
 ])
 def test_check_applies_scc_limits(proj, scc, extra, ok, text):
     scc(proj, "config", "set", "--user", "limits.max_hrt", "720:00:00")
@@ -330,3 +338,51 @@ def test_credentials_never_uploaded(proj, scc):
     r = scc(proj, "preview", "jobs/hand.sh", check=False)
     assert r.returncode == 0, r.stdout + r.stderr
     assert ".env" not in r.stdout and "deploy.pem" not in r.stdout
+
+
+DATA = Path(jobgen.__file__).resolve().parent / "data"
+
+
+@needs_linux
+@pytest.mark.parametrize("script", ["templates/TEMPLATE.sh", "examples/sum_test.sh", "examples/fetch_test.sh"])
+@pytest.mark.parametrize("cmds,code", [("true\ntrue\n", 0), ("true\nfalse\n", 1), ("exit 3\ntrue\n", 3),
+                                       ("exit 3\nexit 7\n", 1)])
+def test_hand_written_scripts_keep_exit_codes(tmp_path, script, cmds, code):
+    """The array template and examples exit 1 when a command failed, 3 when one stopped (review E-10)."""
+    import subprocess
+    text = (DATA / script).read_text()
+    tasks = re.search(r"^TASKS=(\S+)", text, re.M).group(1)
+    (tmp_path / "jobs").mkdir()
+    (tmp_path / tasks).write_text(cmds)
+    # just the part that runs the commands: from the line count (arrays) or the job banner (single)
+    body = text[text.index("N=$(grep") if "N=$(grep" in text else text.index("echo \"job $JOB_ID"):]
+    head = f"TASKS={tasks}\nCHUNK=5\n"
+    r = subprocess.run(["bash", "-c", head + body], cwd=tmp_path, capture_output=True, text=True,
+                       env={"PATH": "/usr/bin:/bin", "SGE_TASK_ID": "1", "JOB_ID": "1", "HOSTNAME": "h"})
+    assert r.returncode == code, r.stdout + r.stderr
+    assert r.stdout.count("=== exit ") == 2
+
+
+@needs_linux
+def test_dry_run_and_failures_write_no_spec(proj, scc):
+    """Review U-1: --dry-run writes nothing, and a failed `scc new` doesn't block its own retry."""
+    flags = ["--grid", "phi=0.1,0.2", "--grid", "seed=0:10", "--minutes", "12"]
+    r = scc(proj, "new", "sweep", "--call", "src/model.py:run_case", *flags, "--dry-run")
+    assert "[dry run]" in r.stdout and not (proj / "jobs" / "sweep.py").exists()
+    r = scc(proj, "new", "sweep", "--call", "src/model.py:run_cse", *flags, check=False)    # a typo
+    assert r.returncode != 0 and not (proj / "jobs" / "sweep.py").exists()
+    r = scc(proj, "new", "sweep", "--call", "src/model.py:run_case", *flags)                # the fix works
+    assert (proj / "jobs" / "sweep.py").is_file() and (proj / "jobs" / "sweep.sh").is_file()
+    before = (proj / "jobs" / "sweep.py").read_text()
+    r = scc(proj, "new", "sweep", "--call", "src/model.py:run_cse", *flags, "--force", check=False)
+    assert r.returncode != 0 and (proj / "jobs" / "sweep.py").read_text() == before         # restored
+
+
+@needs_linux
+def test_only_specs_in_jobs_are_run(proj, scc):
+    """Review S-2: preview/new/submit never run a .py outside jobs/ as a spec."""
+    (proj / "src" / "train.py").write_text("open('ran.txt', 'w').write('x')\n")
+    for args in (["preview", "src/train.py"], ["new", "src/train.py"], ["submit", "src/train.py", "--precheck"]):
+        r = scc(proj, *args, check=False)
+        assert r.returncode != 0 and "jobs/NAME.py" in r.stdout + r.stderr, args
+    assert not (proj / "ran.txt").exists()

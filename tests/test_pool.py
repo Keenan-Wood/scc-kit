@@ -53,12 +53,50 @@ def test_two_workers_share_the_queue(units):
     both = out1 + out2
     assert both.count("=== exit 7") == 2                    # retried by the other worker, then failed out
     assert "dl=" in both and "dev=cpu" in both
-    assert codes == [0, 3]                                  # the worker whose unit stopped exits 3
+    # the worker that saw the unit fail out exits 1 (failed, not ok); the other 0, 1 or 3 (stopped)
+    assert 1 in codes and set(codes) <= {0, 1, 3}
+    assert "1 unit(s) failed out" in both
     st = pool(units, "status", "--units", "jobs/t.units").stdout
     assert "4 done, 0 claimed, 1 failed out, 2 to do (1 part-done)" in st      # gpu-only + the stopped one
-    # a resubmit (another job) finishes the stopped unit
+    # a resubmit (another job) finishes the stopped unit; the failed-out unit still fails the task
     r = pool(units, *run, env={"JOB_ID": "2"})
-    assert r.returncode == 0 and (units / "out" / "ck").read_text().strip() == "2"
+    assert (units / "out" / "ck").read_text().strip() == "2"
+    assert r.returncode == 1 and "1 unit(s) failed out" in r.stdout
+
+
+@needs_linux
+def test_worker_exit_status(tmp_path):
+    (tmp_path / "jobs").mkdir()
+    run = ["run", "--device", "cpu", "--budget", "5", "--est", "run=0"]
+    # every unit fails: the task must not look ok (review D-1)
+    (tmp_path / "jobs" / "f.units").write_text("any run false # a\nany run exit 7 # b\n")
+    r = pool(tmp_path, *run, "--units", "jobs/f.units")
+    assert r.returncode == 1 and "2 unit(s) failed" in r.stdout and "no unit left" not in r.stdout
+    # one failure that may still be retried, but nothing finished: still failed
+    (tmp_path / "jobs" / "g.units").write_text("any run false # a\n")
+    r = pool(tmp_path, *run, "--units", "jobs/g.units", "--attempts", "5")
+    assert r.returncode == 1 and "1 unit(s) failed" in r.stdout
+    # all good: 0
+    (tmp_path / "jobs" / "ok.units").write_text("any run true # a\nany run true # b\n")
+    r = pool(tmp_path, *run, "--units", "jobs/ok.units")
+    assert r.returncode == 0 and "(no unit left)" in r.stdout
+    # a stop wins over nothing failing: resume_exit
+    (tmp_path / "jobs" / "s.units").write_text("any run exit 3 # a\n")
+    r = pool(tmp_path, *run, "--units", "jobs/s.units")
+    assert r.returncode == 3
+
+
+def test_release_checks_its_key(tmp_path):
+    claims = tmp_path / "results" / ".pool" / "u"
+    (claims / "keepme").mkdir(parents=True)
+    (claims / "case_1").mkdir()
+    for bad in ("", ".", "..", "../..", "a/b"):
+        r = pool(tmp_path, "release", "results/.pool/u", bad)
+        assert r.returncode == 2, bad                       # an unset $CASE can't delete every claim
+    assert (claims / "keepme").is_dir()
+    assert pool(tmp_path, "release", "results/.pool/u", "case_1").returncode == 0
+    assert not (claims / "case_1").exists() and (claims / "keepme").is_dir()
+    assert pool(tmp_path, "release", "results/.pool/u", "never_held").returncode == 0
 
 
 @needs_linux

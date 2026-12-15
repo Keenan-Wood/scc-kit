@@ -35,6 +35,10 @@ takes no more units, and exits 3 itself, which the kit shows as "stopped · resu
 workers of the same job leave that unit alone (they are as near their deadlines); the
 resubmitted job continues it.
 
+**Exit status.** A worker exits 1 when a unit has failed out (``--attempts`` failures), or
+when its own units failed and it finished none, so the job shows as failed rather than ok;
+otherwise 3 if a unit stopped at the deadline, else 0.
+
 Log lines: ``=== start <command>``, the command's output, ``=== exit N after S s |
 <command>``, and at the end ``=== worker done: ...``.
 
@@ -192,6 +196,12 @@ def release_stale(folder: Path, stale_s: float, done_file: Optional[str] = "done
             print(f"=== stale claim released: {folder}", flush=True)
 
 
+def check_key(key: str) -> None:
+    """A claim key names one folder directly under the claims folder: never '', '.' or '..'."""
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", key) or key in (".", ".."):
+        raise ValueError(f"claim key must be letters, digits, '.', '_' or '-': {key!r}")
+
+
 def claim(claims: Path, key: str, stale_hours: Optional[float] = None,
           device: str = "-") -> bool:
     """Claim ``key`` under ``claims`` for this process; False if someone else holds it.
@@ -201,8 +211,7 @@ def claim(claims: Path, key: str, stale_hours: Optional[float] = None,
     :func:`release` the pieces it did not finish. A claim stays after the work is done; the
     caller's own result is the done marker.
     """
-    if not re.fullmatch(r"[A-Za-z0-9._-]+", key):
-        raise ValueError(f"claim key must be letters, digits, '.', '_' or '-': {key!r}")
+    check_key(key)
     claims.mkdir(parents=True, exist_ok=True)
     folder = claims / key
     stale = default_stale_hours() if stale_hours is None else stale_hours
@@ -216,8 +225,13 @@ def claim(claims: Path, key: str, stale_hours: Optional[float] = None,
 
 
 def release(claims: Path, key: str) -> None:
-    """Give up a claim of :func:`claim` (its work was not finished)."""
-    shutil.rmtree(claims / key, ignore_errors=True)
+    """Give up a claim of :func:`claim` (its work was not finished). The key is checked as in
+    :func:`claim`, so an empty or unset key can't remove the claims folder itself."""
+    check_key(key)
+    folder = claims / key
+    if folder.resolve().parent != claims.resolve():
+        raise ValueError(f"claim key {key!r} is not a folder directly under {claims}")
+    shutil.rmtree(folder, ignore_errors=True)
 
 
 class Queue:
@@ -319,6 +333,7 @@ class Worker:
         self.failed: set = set()  # units this worker failed: left to another worker
         self.lock = threading.Lock()
         self.ran = 0
+        self.ok = 0
         self.stopped = 0
         self.stop_reason = "no unit left"
 
@@ -377,8 +392,23 @@ class Worker:
                     self.stopped += 1
                 elif code != 0:
                     self.failed.add(unit.slug)
-                elif seconds >= MIN_TIMED_S:
-                    self.longest[unit.kind] = max(self.longest.get(unit.kind, 0.0), seconds / 60)
+                else:
+                    self.ok += 1
+                    if seconds >= MIN_TIMED_S:
+                        self.longest[unit.kind] = max(self.longest.get(unit.kind, 0.0),
+                                                      seconds / 60)
+
+    def exit_status(self) -> int:
+        """1 if a unit failed out, or this worker's units failed and none finished; else
+        RESUME_EXIT if a unit stopped at the deadline; else 0. Sets stop_reason to match."""
+        failed_out = [u for u in self.units if not self.queue.done(u)
+                      and self.queue.failures(u) >= self.queue.attempts]
+        mine = [u for u in self.units if u.slug in self.failed and not self.queue.done(u)]
+        if failed_out or (mine and not self.ok):
+            n = len(failed_out) or len(mine)
+            self.stop_reason = f"{n} unit(s) failed" + (" out" if failed_out else "")
+            return 1
+        return self.resume if self.stopped else 0
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -396,11 +426,12 @@ def cmd_run(args: argparse.Namespace) -> int:
     for t in threads:
         t.join()
     left = [u for u in worker.units if not worker.queue.done(u)]
+    status = worker.exit_status()
     print(f"=== worker done: {worker.ran} units in {worker.minutes():.0f} min; {len(left)} of "
           f"{len(worker.units)} units not done ({worker.stop_reason})"
           + (f"; {worker.stopped} stopped at the deadline: resubmit to continue"
              if worker.stopped else ""), flush=True)
-    return worker.resume if worker.stopped else 0
+    return status
 
 
 # ---------------------------------------------------------------- status / check (local)
@@ -646,8 +677,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         except ValueError as e:
             print(f"✗ {e}", file=sys.stderr)
             return 2
-    if args.cmd == "release":
-        release(args.dir, args.key)
+    if args.cmd == "release":  # exit 0: released (or not held), 2: bad key
+        try:
+            release(args.dir, args.key)
+        except ValueError as e:
+            print(f"✗ {e}", file=sys.stderr)
+            return 2
         return 0
     if args.cmd == "status":
         return cmd_status(args)

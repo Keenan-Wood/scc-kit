@@ -41,6 +41,7 @@ Standard library only. Environment overrides (for testing):
   SCC_JOBS_FILE         state file (default .scc/jobs.json)
   SCC_WATCH_TICK        seconds between local checks in the loop (default 30)
   SCC_WATCH_SCALE       multiply the polling intervals and the 240 s lead (default 1)
+  with SCC_TESTING=1 only (they run shell commands, so they are ignored otherwise):
   SCC_WATCH_QUEUE_CMD   command run to poll   (default: python -m scc_kit queue)
   SCC_WATCH_FETCH_CMD   command run to fetch  (default: python -m scc_kit fetch)
   SCC_WATCH_SSH_CHECK_CMD  command that succeeds if the SSH session is open
@@ -48,6 +49,7 @@ Standard library only. Environment overrides (for testing):
 import argparse
 import contextlib
 import datetime as dt
+import functools
 import json
 import math
 import os
@@ -63,6 +65,11 @@ try:
 except ImportError:                 # Windows Python: only the read-only commands work
     fcntl = None
 
+try:
+    from ._io import atomic_write
+except ImportError:                 # run as a plain script, next to _io.py
+    from _io import atomic_write    # type: ignore[no-redef]
+
 ROOT = Path(os.environ.get("SCC_ROOT") or os.getcwd()).resolve()
 STATE = Path(os.environ.get("SCC_JOBS_FILE", ROOT / ".scc" / "jobs.json"))
 LOCK = STATE.with_name(STATE.name + ".lock")
@@ -71,6 +78,7 @@ WATCH_LOG = STATE.with_name("watch.log")
 HEARTBEAT = STATE.with_name("watch.heartbeat")
 DASHBOARD = STATE.with_name("dashboard.html")
 STATUS_TXT = STATE.with_name("status.txt")
+BACKUP = STATE.with_name(STATE.name + ".bak")   # the last record that read correctly
 DASH_TEMPLATE = Path(__file__).resolve().parent / "data" / "engine" / "scc-dashboard.html"
 DASH_KEEP = 3 * 86400           # finished (and fetched) jobs stay on the dashboard this long
 FINAL_TASK_STATES = {"ended", "ok", "failed", "stopped"}
@@ -124,6 +132,31 @@ def conf(key, default=""):
     return os.environ.get(key) or default
 
 
+def scc_zone():
+    """The SCC's clock zone (setting scc_tz, SCC_TZ for the engine): qstat and qacct print
+    wall-clock times without an offset, in that zone, whatever this computer's zone is."""
+    return _zone(conf("SCC_TZ", "America/New_York"))
+
+
+@functools.lru_cache(maxsize=None)
+def _zone(name):
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(name)
+    except Exception:                                      # noqa: BLE001  (no tz database here)
+        print(f"(time zone {name} unknown here: reading SCC times as local time)", file=sys.stderr)
+        return None
+
+
+def scc_time(text, fmt):
+    """Epoch seconds of an SCC wall-clock time string."""
+    naive = dt.datetime.strptime(text, fmt)
+    zone = scc_zone()
+    if zone is None:
+        return time.mktime(naive.timetuple())
+    return naive.replace(tzinfo=zone).timestamp()
+
+
 def resume_exit():
     """RESUME_EXIT: a task exit status meaning 'saved its work and stopped; resubmit' (0 = off)."""
     try:
@@ -132,28 +165,76 @@ def resume_exit():
         return 3
 
 
+class RecordError(Exception):
+    """The job record can't be read: nothing is written until it is fixed (never replaced by
+    an empty record, which would forget every job)."""
+
+
+def _parse_record(text):
+    st = json.loads(text)
+    if not isinstance(st, dict) or not isinstance(st.get("jobs", {}), dict):
+        raise ValueError("not a job record (expected an object with 'jobs')")
+    st.setdefault("jobs", {})
+    return st
+
+
+def _recover():
+    """Under the exclusive lock, with STATE unreadable: set it aside and restore the backup.
+    Returns the restored record, or raises RecordError if there is no good backup."""
+    try:
+        st = _parse_record(BACKUP.read_text())
+    except (OSError, ValueError):
+        raise RecordError(
+            f"the job record {STATE} can't be read, and there is no good backup "
+            f"({BACKUP.name}). Nothing was written. Fix the file by hand (it is JSON), or "
+            f"move it away to start a new record (tracked jobs are then forgotten)") from None
+    aside = STATE.with_name(f"{STATE.name}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}")
+    os.replace(STATE, aside)
+    atomic_write(STATE, json.dumps(st, indent=2) + "\n")
+    print(f"! the job record {STATE.name} couldn't be read: restored the last good copy "
+          f"({BACKUP.name}); the unreadable file is {aside.name}. Jobs submitted since that "
+          f"copy may be missing: check `scc status`", file=sys.stderr)
+    return st
+
+
 @contextlib.contextmanager
 def state_rw():
-    """Load state under an exclusive lock; save atomically on exit."""
+    """Load state under an exclusive lock; save atomically (and durably) on exit, keeping the
+    previous good record as jobs.json.bak."""
     STATE.parent.mkdir(parents=True, exist_ok=True)
     with open(LOCK, "a") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
-        st = load_unlocked()
+        try:
+            old = STATE.read_text()
+        except FileNotFoundError:
+            old = None
+        except OSError as e:
+            raise RecordError(f"can't read the job record {STATE}: {e}") from None
+        try:
+            st = _parse_record(old) if old is not None else {"jobs": {}}
+        except ValueError:
+            st, old = _recover(), None
         yield st
-        tmp = STATE.with_name(STATE.name + ".tmp")
-        tmp.write_text(json.dumps(st, indent=2) + "\n")
-        os.replace(tmp, STATE)
+        if old is not None:
+            atomic_write(BACKUP, old, durable=False)
+        atomic_write(STATE, json.dumps(st, indent=2) + "\n")
     write_dashboard(st)
     write_status(st)
 
 
 def load_unlocked():
+    """The record, read-only. Missing: an empty record. Unreadable: RecordError."""
     try:
-        st = json.loads(STATE.read_text())
-    except (OSError, ValueError):
-        st = {}
-    st.setdefault("jobs", {})
-    return st
+        text = STATE.read_text()
+    except FileNotFoundError:
+        return {"jobs": {}}
+    except OSError as e:
+        raise RecordError(f"can't read the job record {STATE}: {e}") from None
+    try:
+        return _parse_record(text)
+    except ValueError as e:
+        raise RecordError(f"the job record {STATE} can't be read ({e}); the next command "
+                          f"that updates it restores {BACKUP.name} if that is good") from None
 
 
 def load():
@@ -216,9 +297,7 @@ def poll_settings():
 
 def beat():
     """Record that the watcher is alive (read by watcher_running on Windows)."""
-    tmp = HEARTBEAT.with_name(HEARTBEAT.name + ".tmp")
-    tmp.write_text(f"{time.time()}\n")
-    os.replace(tmp, HEARTBEAT)
+    atomic_write(HEARTBEAT, f"{time.time()}\n", durable=False)
     write_dashboard()
     write_status()
 
@@ -276,7 +355,7 @@ def parse_qstat(text):
             continue                         # header, separator, blank
         jid, state = f[0], f[4]
         try:
-            t = time.mktime(dt.datetime.strptime(f"{f[5]} {f[6]}", "%m/%d/%Y %H:%M:%S").timetuple())
+            t = scc_time(f"{f[5]} {f[6]}", "%m/%d/%Y %H:%M:%S")
         except ValueError:
             t = None
         rest = f[7:]
@@ -308,7 +387,7 @@ def parse_date(s):
     for fmt in ("%a %b %d %H:%M:%S %Y", "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S",
                 "%m/%d/%Y %H:%M:%S.%f", "%m/%d/%Y %H:%M:%S"):
         try:
-            return time.mktime(dt.datetime.strptime(s, fmt).timetuple())
+            return scc_time(s, fmt)
         except ValueError:
             pass
     return None
@@ -684,11 +763,12 @@ def write_status(st=None):
     """.scc/status.txt: the `status` text, for reading without running anything (e.g. by
     Claude Code in a folder opened in Windows). Never raises."""
     try:
-        text = status_text(load() if st is None else st)
-        tmp = STATUS_TXT.with_name(STATUS_TXT.name + ".tmp")
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-            f.write(f"(written {dt.datetime.now():%F %T}; `scc status` prints the same)\n" + text)
-        os.replace(tmp, STATUS_TXT)
+        try:
+            text = status_text(load() if st is None else st)
+        except RecordError as e:
+            text = f"✗ {e}\n"
+        atomic_write(STATUS_TXT, f"(written {dt.datetime.now():%F %T}; `scc status` prints the same)\n"
+                     + text, durable=False)
     except Exception as e:                                 # noqa: BLE001
         print(f"(status.txt not updated: {e})", file=sys.stderr)
 
@@ -847,10 +927,7 @@ def write_dashboard(st=None, explicit=False):
         data = json.dumps(dashboard_data(st, time.time()), separators=(",", ":"))
         data = data.replace("<", chr(92) + "u003c")       # no '</script>' inside the page
         html = DASH_TEMPLATE.read_text(encoding="utf-8").replace("__SCC_DATA__", data, 1)
-        tmp = DASHBOARD.with_name(DASHBOARD.name + ".tmp")
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-            f.write(html)
-        os.replace(tmp, DASHBOARD)
+        atomic_write(DASHBOARD, html, durable=False)
         return True
     except Exception as e:                                 # noqa: BLE001
         print(f"(dashboard not updated: {e})", file=sys.stderr)
@@ -881,7 +958,7 @@ def cmd_dashboard(a):
 
 
 def run(cmd_env, default):
-    cmd = os.environ.get(cmd_env)
+    cmd = test_hook(cmd_env)
     # SCC_BATCH=1: ssh may only use an open session, never try a login (nobody can type a
     # password or answer Duo here, and failed attempts could count against the account)
     p = subprocess.Popen(cmd if cmd else default, shell=bool(cmd), cwd=ROOT,
@@ -901,8 +978,13 @@ def show(out):
         print("    " + out.replace("\n", "\n    "), flush=True)
 
 
+def test_hook(name):
+    """A command replacing one of the watcher's (tests only: needs SCC_TESTING=1), or None."""
+    return os.environ.get(name) if os.environ.get("SCC_TESTING") == "1" else None
+
+
 def ssh_open():
-    cmd = os.environ.get("SCC_WATCH_SSH_CHECK_CMD")
+    cmd = test_hook("SCC_WATCH_SSH_CHECK_CMD")
     if cmd:
         return subprocess.run(cmd, shell=True, cwd=ROOT).returncode == 0
     host = conf("SCC_HOST", "scc")
@@ -1062,11 +1144,16 @@ def main(argv=None):
             and not (a.cmd == "cancel" and a.check):
         sys.exit(f"error: 'scc {a.cmd}' needs Linux file locks: run it inside WSL "
                  f"(only 'status', 'active', 'dashboard', 'expect' and 'cancel --check' run on Windows Python)")
-    {"register": cmd_register, "expect": cmd_expect, "update": cmd_update,
-     "acct": cmd_acct, "mark-fetched": cmd_mark_fetched, "cancel": cmd_cancel,
-     "active": cmd_active, "status": cmd_status,
-     "dashboard": cmd_dashboard, "watch": cmd_watch, "start": cmd_start}[a.cmd](a)
+    run = {"register": cmd_register, "expect": cmd_expect, "update": cmd_update,
+           "acct": cmd_acct, "mark-fetched": cmd_mark_fetched, "cancel": cmd_cancel,
+           "active": cmd_active, "status": cmd_status,
+           "dashboard": cmd_dashboard, "watch": cmd_watch, "start": cmd_start}[a.cmd]
+    try:
+        return run(a) or 0
+    except RecordError as e:
+        print(f"✗ {e}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

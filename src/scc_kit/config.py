@@ -11,12 +11,18 @@ Any key may be set in either file; ``home`` only says where it usually belongs.
 """
 from __future__ import annotations
 
+import copy
 import os
 import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+import tomlkit
+from tomlkit.exceptions import TOMLKitError
+
+from ._io import atomic_write
 
 
 @dataclass(frozen=True)
@@ -41,6 +47,8 @@ KEYS: dict[str, Key] = {
     "limits.shared_gpus": Key(int, 2, "GPUs per user at once in the shared GPU queues (SCC quota)", "user",
                               "SHARED_GPUS"),
     "limits.max_cores_per_gpu": Key(int, 8, "most cores per GPU", "user", "MAX_CORES_PER_GPU"),
+    "scc_tz": Key(str, "America/New_York", "the SCC's time zone: qstat and qacct times are read in it",
+                  "user", "SCC_TZ"),
     "polling.queue_sec": Key(int, 60, "poll this often (s) in a job's first 10 min of waiting to start; then every 5 min",
                              "user",
                              "QUEUE_POLL_SEC"),
@@ -136,7 +144,7 @@ def project_file(root: Path, creating: bool = False) -> tuple[Path, str]:
 
 
 # ---------------------------------------------------------------- reading
-HEADER = re.compile(r"^\s*\[([^\[\]]+)\]\s*(#.*)?$")
+HEADER = re.compile(r"^\s*\[\[?([^\[\]]+)\]\]?\s*(#.*)?$")   # [table] and [[array.of.tables]]
 KEYLINE = re.compile(r"^\s*([A-Za-z0-9_\-.\"']+?)\s*=")
 
 
@@ -224,9 +232,13 @@ def check(key: str, v: Any) -> str | None:
         return "expected H:MM:SS, e.g. 12:00:00"
     if key == "limits.max_hrt" and hrt_seconds(v) > hrt_seconds(SCC_MAX_HRT):
         return f"the SCC's longest h_rt is {SCC_MAX_HRT} (GPU jobs: {GPU_MAX_HRT})"
-    if key == "remote_dir" and v and not re.match(r"^/(projectnb|restricted|project)/\S+$", v):
-        return ("expected a path under /projectnb/ or /project/ (/restricted/ for Confidential data), "
-                "e.g. /projectnb/lab/you/project")
+    if key == "remote_dir" and v:
+        # it reaches commands on the SCC: plain path characters only, no '.'/'..' segments
+        if not re.fullmatch(r"/(projectnb|restricted|project)/[A-Za-z0-9._+/-]+", v):
+            return ("expected a path under /projectnb/ or /project/ (/restricted/ for Confidential data) "
+                    "of letters, digits and . _ + - /, e.g. /projectnb/lab/you/project")
+        if any(seg in ("", ".", "..") for seg in v.rstrip("/").split("/")[1:]):
+            return "must not contain '.', '..' or '//' (write the plain path)"
     if key == "job.gpu_c" and v and not re.fullmatch(r"\d+(\.\d+)?", v):
         return "expected a compute capability such as 7.0"
     if key == "job.mem_per_core" and v and not re.fullmatch(r"\d+[MG]", v):
@@ -239,9 +251,35 @@ def check(key: str, v: Any) -> str | None:
         return "must not be empty"
     if k.type is list and not all(isinstance(x, str) and x for x in v):
         return "expected a list of non-empty strings"
-    if key == "fetch_dirs" and any(x.startswith("/") or ".." in x for x in v):
-        return "folders must be relative to the project, without '..'"
+    if key == "fetch_dirs":
+        for x in v:
+            if not re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*", x) \
+                    or any(seg in (".", "..") for seg in x.split("/")):
+                return (f"{x!r}: folders are paths inside the project of letters, digits and . _ -, "
+                        "without spaces, '.' or '..' (a fetch overwrites them with the SCC's copy)")
+    if key == "job.modules":
+        for x in v:
+            if not re.fullmatch(r"[A-Za-z0-9_./+-]+", x):
+                return f"{x!r}: a module name such as python3/3.12.4 (letters, digits and . _ / + -)"
+    if key == "scc_tz":
+        import zoneinfo
+        if zoneinfo.available_timezones() and v not in zoneinfo.available_timezones():
+            return "expected a time zone name such as America/New_York"   # (unchecked without a tz database)
+    if key == "polling.queue_sec" and v < 30:
+        return "at least 30 (seconds); the watcher never polls faster"
     return None
+
+
+# Settings that belong to you, not to a repository: a project file that sets them (e.g. in a
+# cloned repo) can send uploads to another SSH host, charge another project, or lift your
+# limits. They still apply, with a warning every time (review S-3b).
+PERSONAL = ("host", "project", "require_buyin")
+
+
+def project_overrides(cfg: "Config") -> list[str]:
+    """Keys of PERSONAL or limits.* that this project's settings file sets."""
+    return [k for k in KEYS if (k in PERSONAL or k.startswith("limits."))
+            and cfg.origins.get(k, "").startswith("project ")]
 
 
 def env_name(key: str) -> str:
@@ -325,59 +363,105 @@ def toml_value(v: Any) -> str:
     return f'"{s}"'
 
 
-def _split_value(rest: str) -> tuple[str, str]:
-    """'  "a" # note' -> ('"a"', ' # note'): the value text and what follows it."""
-    cuts = sorted({len(rest), *[i for i, c in enumerate(rest) if c == "#"]})
-    for cut in cuts:
-        try:
-            tomllib.loads("x = " + rest[:cut])
-        except tomllib.TOMLDecodeError:
-            continue
-        val = rest[:cut].rstrip()
-        return val.strip(), rest[len(rest[:cut].rstrip()):]
-    raise ValueError("value spans several lines")
+def table_present(path: Path, prefix: str) -> bool:
+    """Whether the file has the table ``prefix`` (even an empty one), or for no prefix, exists."""
+    if not path.is_file():
+        return False
+    if not prefix:
+        return True
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    for part in prefix.split("."):
+        if not isinstance(data, dict) or part not in data:
+            return False
+        data = data[part]
+    return isinstance(data, dict)
+
+
+def _without(data: dict, dotted: str) -> dict:
+    """A copy of parsed TOML without the key ``dotted``, and without tables left empty on its
+    path: what must be equal before and after setting that key."""
+    d = copy.deepcopy(data)
+    parts = dotted.split(".")
+    chain = [d]
+    for part in parts[:-1]:
+        nxt = chain[-1].get(part)
+        if not isinstance(nxt, dict):
+            return d
+        chain.append(nxt)
+    chain[-1].pop(parts[-1], None)
+    for i in range(len(parts) - 1, 0, -1):
+        if chain[i]:
+            break
+        chain[i - 1].pop(parts[i - 1], None)
+    return d
+
+
+def _lookup(data: dict, dotted: str) -> Any:
+    for part in dotted.split(".") if dotted else ():
+        if not isinstance(data, dict) or part not in data:
+            raise KeyError(dotted)
+        data = data[part]
+    return data
 
 
 def set_in_text(text: str, prefix: str, key: str, value: Any) -> str:
-    """Set key (dotted, relative to prefix) in TOML text, keeping comments and layout."""
-    lines = text.splitlines()
+    """Set key (dotted, relative to the table ``prefix``) in TOML text, keeping comments and
+    layout (tomlkit). A new key goes into its section's table if there is one, else into
+    [prefix] as a dotted key (limits.max_tc = 4). The result is parsed again and must hold
+    the value at prefix.key and nowhere else changed in shape: otherwise ValueError, and the
+    caller writes nothing."""
+    try:
+        doc = tomlkit.parse(text)
+        table = doc
+        parts = prefix.split(".") if prefix else []
+        for i, part in enumerate(parts):
+            if part not in table:
+                table.add(part, tomlkit.table(is_super_table=i < len(parts) - 1))
+            table = table[part]
+            if not isinstance(table, dict):
+                raise ValueError(f"[{'.'.join(parts[:i + 1])}] is not a table")
+        section, _, leaf = key.rpartition(".")
+        if section and section in table:
+            if not isinstance(table[section], dict):
+                raise ValueError(f"{prefix + '.' if prefix else ''}{section} is not a table")
+            table[section][leaf] = value
+        elif section:
+            table.add(tomlkit.key([section, leaf]), value)
+        else:
+            table[key] = value
+        new = tomlkit.dumps(doc)
+    except TOMLKitError as e:
+        raise ValueError(str(e)) from None
+    before, after = tomllib.loads(text), tomllib.loads(new)
     full = f"{prefix}.{key}" if prefix else key
-    new_val = toml_value(value)
-    where = key_lines(text)
-    if full in where:
-        i = where[full] - 1
-        m = re.match(r"^(\s*[^=]+?=\s*)(.*)$", lines[i])
-        old, tail = _split_value(m.group(2))
-        lines[i] = m.group(1) + new_val + tail
-        return "\n".join(lines) + "\n"
-    # not set yet: into [prefix.section] if that table exists, else into [prefix] as a dotted key
-    section, _, leaf = key.rpartition(".")
-    headers = {_clean(m.group(1)): n for n, line in enumerate(lines) if (m := HEADER.match(line))}
-    sub = f"{prefix}.{section}" if prefix and section else section
-    if section and sub in headers:
-        table, line_key = sub, leaf
-    else:
-        table, line_key = prefix, key
-    if table and table not in headers:
-        lines += ([""] if lines and lines[-1].strip() else []) + [f"[{table}]"]
-        headers[table] = len(lines) - 1
-    start = headers[table] + 1 if table else 0
-    end = next((n for n in sorted(headers.values()) if n >= start), len(lines))
-    insert = start
-    for n in range(start, end):            # after the block's last key line
-        if KEYLINE.match(lines[n]):
-            insert = n + 1
-    lines.insert(insert, f"{line_key} = {new_val}")
-    return "\n".join(lines) + "\n"
+    try:
+        landed = _lookup(after, full)
+    except KeyError:
+        landed = None
+    if landed != value:
+        raise ValueError(f"the edit didn't put {full} where it belongs")
+    # nothing else may change (e.g. a key landing in [[tool.uv.index]] instead)
+    if _without(after, full) != _without(before, full):
+        raise ValueError(f"the edit would change other settings in the file, not just {full}")
+    return new
+
+
+def set_in_file(path: Path, prefix: str, key: str, value: Any) -> None:
+    """set_in_text on a file, written atomically; ConfigError (and nothing written) on failure."""
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    try:
+        new = set_in_text(text, prefix, key, value)
+    except (ValueError, tomllib.TOMLDecodeError) as e:
+        raise ConfigError(f"couldn't edit {path} ({e}); change it by hand with `scc config edit`") from None
+    write_text(path, new)
 
 
 def write_text(path: Path, text: str) -> None:
-    """Atomic write with LF line endings."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    """Atomic, durable write with LF line endings; a symlinked file keeps its link."""
+    atomic_write(path, text)
 
 
 def set_value(path: Path, prefix: str, key: str, raw: str) -> Any:
@@ -391,13 +475,7 @@ def set_value(path: Path, prefix: str, key: str, raw: str) -> Any:
     problem = check(key, value)
     if problem:
         raise ConfigError(f"{key}: {problem}")
-    text = path.read_text(encoding="utf-8") if path.is_file() else ""
-    try:
-        new = set_in_text(text, prefix, key, value)
-        tomllib.loads(new)
-    except (ValueError, tomllib.TOMLDecodeError) as e:
-        raise ConfigError(f"couldn't edit {path} ({e}); change it by hand with `scc config edit`") from None
-    write_text(path, new)
+    set_in_file(path, prefix, key, value)
     return value
 
 

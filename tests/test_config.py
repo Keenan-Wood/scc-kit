@@ -76,6 +76,75 @@ def test_set_in_text_keeps_trailing_comment(text, key, value, expect):
     assert expect in config.set_in_text(text, prefix, key, value)
 
 
+PYPROJECT_WITH_INDEX = """[project]
+name = "x"
+
+[tool.scc]
+remote_dir = "/projectnb/lab/me/p"   # where it goes
+
+[[tool.uv.index]]
+name = "pytorch"
+url = "https://download.pytorch.org/whl/cu121"
+"""
+
+
+@pytest.mark.parametrize("key,value", [("job_name", "myjob"), ("limits.max_tc", 4), ("fetch_dirs", ["results"])])
+def test_set_in_text_never_writes_into_an_array_of_tables(key, value):
+    """Review D-3: a key added to [tool.scc] must not land in a following [[tool.uv.index]]."""
+    import tomllib
+    new = config.set_in_text(PYPROJECT_WITH_INDEX, "tool.scc", key, value)
+    data = tomllib.loads(new)
+    node = data["tool"]["scc"]
+    for part in key.split("."):
+        node = node[part]
+    assert node == value
+    assert data["tool"]["uv"]["index"] == [{"name": "pytorch", "url": "https://download.pytorch.org/whl/cu121"}]
+    assert "# where it goes" in new
+
+
+def test_set_in_text_user_file_and_new_tables():
+    import tomllib
+    text = "# my defaults\nhost = \"scc\"\n\n[polling]\nqueue_sec = 60  # fast\n"
+    new = config.set_in_text(text, "", "project", "lab")
+    new = config.set_in_text(new, "", "limits.max_tc", 4)
+    new = config.set_in_text(new, "", "polling.queue_sec", 90)
+    assert tomllib.loads(new) == {"host": "scc", "project": "lab", "limits": {"max_tc": 4},
+                                  "polling": {"queue_sec": 90}}
+    assert "# my defaults" in new and "queue_sec = 90  # fast" in new
+    # no [tool] at all: the table is created
+    assert tomllib.loads(config.set_in_text('[project]\nname = "x"\n', "tool.scc", "job_name", "j"))[
+        "tool"]["scc"] == {"job_name": "j"}
+    with pytest.raises(ValueError):                         # [tool.scc] isn't a table: refuse
+        config.set_in_text('tool = { scc = 3 }\n', "tool.scc", "job_name", "j")
+
+
+def test_init_fills_an_empty_tool_table(tmp_path, scc):
+    """Review D-4: an empty [tool.scc] is filled in, never declared twice."""
+    import tomllib
+    p = tmp_path / "pyproj"
+    p.mkdir()
+    (p / "pyproject.toml").write_text('[project]\nname = "x"\n\n[tool.scc]\n\n[tool.ruff]\nline-length = 100\n')
+    scc(p, "init", "--yes", "--project", "lab", "--remote-dir", "/projectnb/lab/me/p", "--extension", "no")
+    text = (p / "pyproject.toml").read_text()
+    data = tomllib.loads(text)                              # still valid TOML
+    assert text.count("[tool.scc]") == 1 and data["tool"]["scc"]["remote_dir"] == "/projectnb/lab/me/p"
+    assert data["tool"]["ruff"] == {"line-length": 100}
+    out = json.loads(scc(p, "config", "--json").stdout)
+    assert out["values"]["remote_dir"] == "/projectnb/lab/me/p"
+
+
+def test_config_set_keeps_a_symlink(tmp_path, scc, env):
+    import os
+    real = tmp_path / "dotfiles" / "scc.toml"
+    real.parent.mkdir()
+    user = Path(env["SCC_USER_CONFIG"])
+    user.parent.mkdir(parents=True, exist_ok=True)
+    real.write_text('host = "scc"\nproject = "lab"\n')
+    os.symlink(real, user)
+    scc(tmp_path, "config", "set", "--user", "limits.max_tc", "4")
+    assert user.is_symlink() and "max_tc = 4" in real.read_text()
+
+
 def test_engine_env():
     cfg = config.load(None, env={})
     e = cfg.engine_env()

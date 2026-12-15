@@ -7,7 +7,7 @@
 - follow the jobs in VS Code's status bar;
 - get the results back.
 
-Each job is checked first, and nothing is uploaded or submitted until you confirm it. Claude Code can prepare jobs for you, but it can't submit them.
+Each job is checked first, and nothing is uploaded or submitted until you confirm it. Claude Code can prepare jobs for you; the kit denies it the commands that submit or contact the SCC, and blocks them with a hook (see [Claude Code](#claude-code) for what that does and doesn't guarantee).
 
 scc-kit is an independent tool: it isn't made, supported or endorsed by Boston University or BU Research Computing Services. It follows their published rules for the SCC; for anything about the cluster itself (accounts, projects, quotas, software, policies), see [Help from BU Research Computing](#help-from-bu-research-computing).
 
@@ -50,9 +50,9 @@ The kit runs inside **WSL** (Ubuntu on Windows). It needs `ssh`, `rsync` and a s
    - **The last three lines:** without them, a connection that was silently dropped (by sleep, the network or a VPN change) hangs the next command for about 15 minutes.
    - **Off campus:** connect to the BU VPN first.
 
-3. **The scc command and the extension.** Installed from GitHub:
+3. **The scc command and the extension.** Installed from a GitHub release (the newest is on the [Releases](https://github.com/Keenan-Wood/scc-kit/releases) page):
    ```bash
-   uv tool install git+https://github.com/Keenan-Wood/scc-kit
+   uv tool install git+https://github.com/Keenan-Wood/scc-kit@v1.0.1
    scc extension install          # the matching SCC Jobs extension, into Windows VS Code
    scc doctor                     # checks the tools, the SSH block and the rest
    ```
@@ -84,7 +84,8 @@ scc init
 | `~/.config/scc/config.toml` | your defaults (first run only) |
 | `.sccignore` | paths never uploaded (if missing) |
 | `.claude/scc.md` + one line in `CLAUDE.md` | the kit's rules for Claude Code |
-| `.claude/settings.json` | Claude Code may preview and generate jobs, but never submit them |
+| `.claude/settings.json` | Claude Code may preview and generate jobs (it asks you first); commands that submit or contact the SCC are denied |
+| `.claude/hooks/scc-guard.sh` | the hook that blocks those commands however they're written |
 | `.gitignore` | `.scc/` (git projects only) |
 
 Running `scc init` again is safe. It changes nothing that is already current, and after an upgrade it refreshes the kit's files. No kit code is copied into the project.
@@ -96,7 +97,7 @@ Running `scc init` again is safe. It changes nothing that is already current, an
    - **A spec:** write `jobs/NAME.py` and run `scc new jobs/NAME.py`.
    - Claude Code can do either. See [Making jobs](#making-jobs).
 2. **Look at it.** Open `jobs/NAME.sh` (generated) or the spec. `scc preview jobs/NAME.sh` runs the full check locally and shows what would be uploaded.
-3. **Submit.** With the script or spec open, press **Ctrl+Alt+S**, or click the cloud button in the editor title.
+3. **Submit.** With the script or spec open, press **Ctrl+Alt+S** (it works only on `jobs/*.sh` and `jobs/*.py`), or click the cloud button in the editor title. The confirmation picker shows where the project goes and starts on **Don't submit**: choose **Submit** to send it.
    - **Check:** runs in a terminal. If anything fails, the terminal stays open and nothing is submitted.
    - **Picker:** at the top of VS Code it shows the key points (project, h_rt, array size and cores, GPUs, expected time, upload size) and any warnings, with **Submit** and **Don't submit**.
    - **Submit:** uploads the project with rsync and runs `qsub`. If the SSH session is closed, that terminal asks for your password and Duo.
@@ -215,20 +216,23 @@ Any setting can go in either file. The "usual home" below is only where `scc ini
 | `limits.max_gpus` | `4` | your defaults | most GPUs at once: per job, and -tc × GPUs per task |
 | `limits.shared_gpus` | `2` | your defaults | GPUs per user at once in the shared GPU queues (SCC quota) |
 | `limits.max_cores_per_gpu` | `8` | your defaults | most cores per GPU |
-| `polling.queue_sec` | `60` | your defaults | poll this often (s) in a job's first 10 minutes of waiting to start; every 5 minutes after that |
+| `scc_tz` | `"America/New_York"` | your defaults | the SCC's time zone: qstat and qacct print times in it, whatever your computer's zone |
+| `polling.queue_sec` | `60` | your defaults | poll this often (s, at least 30) in a job's first 10 minutes of waiting to start; every 5 minutes after that |
 | `polling.long_min` | `15` | your defaults | routine poll interval in minutes (0 = only near expected ends) |
 | `job.cores` | `1` | your defaults | cores per call for generated jobs, unless a job says otherwise |
-| `job.modules` | `["python3"]` | your defaults | modules generated jobs load |
+| `job.modules` | `["python3"]` | your defaults | modules generated jobs load (names such as `python3/3.12.4`) |
 | `job.gpu_c` | `"6.0"` | your defaults | lowest GPU compute capability for generated GPU jobs |
 | `job.mem_per_core` | `""` | your defaults | memory per core for generated jobs, e.g. `"4G"` (empty: SCC default) |
 | `job.target_minutes` | `30` | your defaults | how long each array task of a generated job should run (10–60) |
-| `remote_dir` | `""` | project | where this project is mirrored on the SCC (under /projectnb/...) |
+| `remote_dir` | `""` | project | where this project is mirrored on the SCC: a plain path under /projectnb, /project or /restricted (letters, digits, `. _ + - /`) |
 | `job_name` | `""` | project | default job name (-N) for this project |
-| `fetch_dirs` | `["results", "logs"]` | project | folders copied back from the SCC |
+| `fetch_dirs` | `["results", "logs"]` | project | top-level folders copied back from the SCC (and never uploaded); no spaces, `.` or `..` |
 | `python_env` | `"auto"` | project | auto: build the SCC Python env from uv.lock at submit; none: never |
 | `env_prune_days` | `14` | project | remove SCC Python envs no job has used for this many days |
 | `upload_warn_mb` | `500` | project | warn when the upload set is larger than this |
 | `resume_exit` | `3` | project | exit status meaning "saved its work, resubmit to continue" (0 = off) |
+
+`host`, `project`, `require_buyin` and `limits.*` are yours: if a project's own settings file sets them (for example a repository you cloned), every command that reaches the SCC says so, and `scc doctor` lists them.
 
 Raise `limits.max_hrt` only after checking your buy-in group's time limits. The SCC's own limits apply whatever it says: h_rt up to 720 hours on shared nodes and 48 hours for GPU jobs, and most buy-in nodes run other groups' jobs only up to 12 hours.
 
@@ -250,7 +254,7 @@ VS Code's own settings for the extension (**Settings → SCC Jobs**):
 | `scc preview JOB` | check a job script and show the upload set (local) | |
 | `scc submit JOB` | check, confirm, upload, qsub (`JOB` may be a spec) | SCC: Submit Job Script (Ctrl+Alt+S) |
 | `scc session` | log in (password + Duo); also catches up after sleep | SCC: Open Session |
-| `scc queue` | check the queue now; record and fetch finished jobs | SCC: Refresh Queue (Ctrl+Alt+Q) |
+| `scc queue` | check the queue now; record and fetch finished jobs | SCC: Refresh Queue |
 | `scc cluster` | refresh your SCC limits and GPU totals (also at most daily when a session opens) | |
 | `scc fetch` | copy `results/` and `logs/` back | SCC: Fetch Results |
 | `scc cancel ID` | qdel a job of this project | SCC: Cancel Job… |
@@ -411,16 +415,22 @@ Submitting copies the project to the SCC, so its data must be allowed there. BU'
 
 If you aren't sure how your data is classified, ask before uploading it (see [Help](#help-from-bu-research-computing)).
 
-The kit also never uploads credentials or keys, even through `# SCC-INCLUDE:`: `.env`, `.env.*`, `.ssh/`, `.aws/`, `.gnupg/`, `.netrc`, `.git-credentials`, `.pypirc`, `*.pem`, `*.key`, `*.p12`, `*.pfx` and SSH key files (`id_rsa*`, `id_ed25519*`, …).
+The kit also never uploads credentials or keys, even through `# SCC-INCLUDE:`, and matches their names in any case (`.ENV` as well as `.env`):
+- **files:** `.env`, `.env.*`, `.envrc`, `.netrc`, `_netrc`, `.git-credentials`, `.pypirc`, `.pgpass`, `.my.cnf`, `.s3cfg`, `.boto`, `rclone.conf`, `.vault-token`, `kaggle.json`, `credentials.json`, `client_secret*.json`, `token.json`, `token.pickle`, `service-account*.json`, `.streamlit/secrets.toml`, `*.tfstate*`;
+- **histories:** `.Renviron`, `.Rhistory`, `.bash_history`, `.python_history`, `.psql_history`;
+- **folders:** `.ssh/`, `.aws/`, `.gnupg/`, `.docker/`, `.kube/`, `.kaggle/`, `.huggingface/`, `.secrets/`, `.terraform/`, `.config/gcloud/`, `.config/gh/`;
+- **keys and key stores:** `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.ppk`, `*.kdbx`, `*.jks`, `*.keystore`, `*.ovpn`, `*.gpg`, and SSH keys (`id_rsa*`, `id_ed25519*`, …).
+
+If a data file of yours has one of these names, rename it, or the job won't see it on the SCC.
 
 ## Uploads and .sccignore
 
 Each submit mirrors the project to `remote_dir`, except for:
 - what `.sccignore` lists;
 - the built-in exclusions: `.git/`, every Python environment, `__pycache__/`, `node_modules/`, `.claude/`, `.vscode/`, `.scc/`, and credentials and keys ([above](#data-on-the-scc));
-- the fetch folders (`results/`, `logs/`).
+- the fetch folders at the top of the project (`results/`, `logs/`; a `src/pkg/results/` folder of code is uploaded).
 
-rsync sends only what changed, but **uploads never delete anything on the SCC**. Keep large or unneeded paths out from the start.
+Uploaded files can't be written by your group or others on the SCC (`--chmod=go-w`), whatever a Windows drive reports. rsync sends only what changed, but **uploads never delete anything on the SCC**. Keep large or unneeded paths out from the start.
 
 - **`.sccignore`** uses rsync patterns:
   - `name` matches anywhere;
@@ -504,15 +514,21 @@ The ⊘ button in the job list, the **Cancel** link in the hover, **SCC: Cancel 
 `scc init` sets Claude Code up for the kit.
 - **The rules:** `.claude/scc.md` holds the kit's capabilities, guidelines and rules: when to use the SCC, job types, required directives, GPU, pool and checkpoint rules, and uploads.
   - It's written from your current settings and refreshed by `scc init` and `scc config set`.
-  - `CLAUDE.md` gets one sentence pointing to it, which also says never to run ssh, rsync, qsub or `scc submit`.
-- **The permissions:** `.claude/settings.json` lets Claude run `scc new`, `scc preview`, `scc status`, `scc pool status|check`, `scc config`, `scc doctor` and `scc dashboard` without asking. It forbids anything that contacts the SCC or changes the job record or settings, as well as `ssh`, `rsync`, `qsub` and `qdel`.
-- **Typical use:** Claude writes `jobs/NAME.py`, runs `scc new` and `scc preview`, and tells you the script is ready. You review it and submit.
+  - `CLAUDE.md` gets one sentence pointing to it, which also says never to run commands that contact the SCC.
+- **The permissions:** `.claude/settings.json`:
+  - lets Claude run `scc status`, `scc pool status|check`, `scc config`, `scc doctor` and `scc dashboard` without asking;
+  - asks you before `scc new` and `scc preview` (on a spec, `jobs/NAME.py`, both run its Python) and before Claude edits `scc.toml`;
+  - denies anything that contacts the SCC or changes the job record or settings, as well as `ssh`, `rsync`, `qsub` and `qdel`.
+- **The guard hook:** `.claude/hooks/scc-guard.sh` checks every shell command Claude runs and blocks those that reach the SCC however they're written: another path to `scc`, `uv run`, `python -m scc_kit`, `wsl.exe -e`, `bash -c '…'`.
+- **What this does and doesn't guarantee:** the rules and the hook see the command line, not what a program does when it runs. Code Claude writes, such as a spec or a script it then runs, could still reach the SCC through an open SSH session. Treat the permissions as guard rails; review what Claude asks to run, and for repositories you don't trust, use Claude Code's [sandbox](https://code.claude.com/docs/en/sandboxing) or keep the SSH session closed while it works.
+- **Typical use:** Claude writes `jobs/NAME.py`, asks to run `scc new` and `scc preview`, and tells you the script is ready. You review it and submit.
 - **Windows-opened folders:** Claude reads `.scc/status.txt` for job status.
 
 ## Upgrading
 
+Installs are pinned to a release tag, so nothing changes until you choose a newer release from the [Releases](https://github.com/Keenan-Wood/scc-kit/releases) page:
 ```bash
-uv tool upgrade scc-kit        # the scc command
+uv tool install --force git+https://github.com/Keenan-Wood/scc-kit@vX.Y.Z   # the scc command
 scc extension install          # the matching extension (VS Code also offers this when they differ)
 scc init                       # in each project: refreshes .claude/scc.md and the permissions
 ```
@@ -554,8 +570,9 @@ hatch_build.py     packages vscode/ into the wheel as scc_kit/data/scc-jobs.vsix
   - the VS Code integration test: see the header of `vscode/test/integration.js`.
 - **Continuous integration:** the test workflow runs pytest and the extension's unit tests on every push and pull request.
 - **Building:** `uv build`.
-- **Releasing:** set `__version__` in `src/scc_kit/__init__.py`, add a CHANGELOG entry, tag `vX.Y.Z` and push; the release workflow attaches the wheel and the VSIX to the release.
-- **The install URL** (`git+https://github.com/Keenan-Wood/scc-kit`) is set in `INSTALL_SOURCE` (`src/scc_kit/__init__.py`) and in the extension's `scc.installSource` default.
+- **Releasing:** set `__version__` in `src/scc_kit/__init__.py`, add a CHANGELOG entry, update the `@vX.Y.Z` in the README's and the walkthrough's install lines, tag `vX.Y.Z` and push; the release workflow attaches the wheel and the VSIX to the release.
+- **The install source** is `git+https://github.com/Keenan-Wood/scc-kit@v<version>`: `INSTALL_SOURCE` in `src/scc_kit/__init__.py`, and the extension's default when `scc.installSource` is empty. Installs never follow the default branch.
+- **Workflow actions** are pinned to commit SHAs (the tag in a comment); Dependabot proposes updates.
 
 ## License
 

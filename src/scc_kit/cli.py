@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -107,6 +108,12 @@ def open_project(need_remote: bool = False, need_project: bool = False, quiet: b
         for e in cfg.errors:
             print(f"  {e}", file=sys.stderr)
         raise SystemExit(2)
+    over = config.project_overrides(cfg)
+    if over and (need_remote or need_project):
+        print(f"! this project's settings ({cfg.project_path.name}) set "
+              + ", ".join(f"{k} = {config.toml_value(cfg[k])}" for k in over)
+              + ": these are normally yours (scc config --user). Check them if you didn't set them "
+              "yourself, e.g. in a cloned repository", file=sys.stderr)
     if need_project and not cfg["project"]:
         raise SystemExit(err("the SCC project isn't set: scc config set --user project YOUR_LAB", 2))
     if need_remote and not cfg["remote_dir"]:
@@ -174,8 +181,7 @@ def cmd_jobs(a: argparse.Namespace, extra: list[str]) -> int:
     from . import jobs
     argv = {"status": ["status"], "dashboard": ["dashboard"] + (["--open"] if getattr(a, "open", False) else []),
             "watch": ["start" if getattr(a, "start", False) else "watch"], "_jobs": extra}[a.cmd]
-    jobs.main(argv)
-    return 0
+    return jobs.main(argv)
 
 
 def cmd_pool(a: argparse.Namespace, extra: list[str]) -> int:
@@ -244,8 +250,9 @@ def cmd_config(a: argparse.Namespace) -> int:
             if why:
                 print(f" {why}")
             problem = host_problem(a.value)
-            if problem:
-                print(f" ! {problem}")
+            if problem:                    # every command that reaches the SCC would refuse it
+                return err(f"{problem.split(':')[0]}: add that Host block to ~/.ssh/config first "
+                           f"(README, Install step 2); host not changed", 2)
         try:
             value = config.set_value(path, prefix, a.key, a.value)
         except config.ConfigError as e:
@@ -263,13 +270,16 @@ def cmd_config(a: argparse.Namespace) -> int:
             from . import init
             init.create_config(path, prefix, "user" if a.user else "project", {})
         editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or ("code" if shutil.which("code") else "nano")
-        return subprocess.call([*editor.split(), str(path)])
+        return subprocess.call([*shlex.split(editor), str(path)])
     return err(f"unknown config action {action}", 2)
 
 
 def cmd_init(a: argparse.Namespace) -> int:
     from . import init
-    return init.run(Path(a.dir).resolve(), a)
+    try:
+        return init.run(Path(a.dir).resolve(), a)
+    except config.ConfigError as e:
+        return err(str(e), 2)
 
 
 def cmd_new(a: argparse.Namespace) -> int:
@@ -314,7 +324,7 @@ def make_parser() -> argparse.ArgumentParser:
     from .newjob import add_arguments
     add_arguments(sub.add_parser("new", help="create a job"))
 
-    p = sub.add_parser("preview", help="check a job script (local, read-only)")
+    p = sub.add_parser("preview", help="check a job script locally (a spec jobs/NAME.py is run and regenerates its script first)")
     p.add_argument("job")
     p = sub.add_parser("submit", help="check, confirm, upload and qsub")
     p.add_argument("job")

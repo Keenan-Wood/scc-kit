@@ -24,6 +24,8 @@ import sys
 import time
 from pathlib import Path
 
+from ._io import atomic_write
+
 MAX_AGE = 24 * 3600
 ACCESS = ("shared", "buyin-idle", "none")
 
@@ -68,11 +70,7 @@ def clean(raw: dict) -> dict:
 
 def save(text: str) -> dict:
     snap = clean(json.loads(text))
-    p = cache_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(snap, indent=1), encoding="utf-8")
-    os.replace(tmp, p)
+    atomic_write(cache_path(), json.dumps(snap, indent=1))
     return snap
 
 

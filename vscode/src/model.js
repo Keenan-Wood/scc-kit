@@ -87,7 +87,7 @@ function jobView(j, now) {
  */
 function summarize(rec, o) {
   const now = o.now;
-  const jobs = Object.values((rec && rec.jobs) || {}).sort((a, b) => a.submitted - b.submitted);
+  const jobs = jobsOf(rec).sort((a, b) => (a.submitted || 0) - (b.submitted || 0));
   const active = jobs.filter(j => j.state !== 'finished').map(j => jobView(j, now));
   const recent = jobs
     .filter(j => j.state === 'finished' && (!j.fetched_at || now - (j.finished_at || 0) < RECENT))
@@ -144,7 +144,7 @@ function waiting(j) {
  * @returns {{nextDue: number|null, pollReason: PollReason|null}}
  */
 function nextPoll(rec, p, now) {
-  const active = Object.values((rec && rec.jobs) || {}).filter(j => j.state !== 'finished');
+  const active = jobsOf(rec).filter(j => j.state !== 'finished');
   if (!rec || !active.length) return { nextDue: null, pollReason: null };
   const last = rec.last_auto_poll || 0;
   const queueS = Math.max(30, p.queueSec);
@@ -216,7 +216,53 @@ function pollingFrom(values) {
   return { queueSec: num('polling.queue_sec', POLLING.queueSec), longMin: num('polling.long_min', POLLING.longMin) };
 }
 
+/** The record's jobs, each with a string state: a hand-edited or partly written record must not
+ *  stop the status bar (an entry without one shows as 'unknown').
+ *  @param {JobRecord|null} rec @returns {Job[]} */
+function jobsOf(rec) {
+  const raw = rec && typeof rec === 'object' && rec.jobs && typeof rec.jobs === 'object' ? rec.jobs : {};
+  return Object.entries(raw)
+    .filter(([, j]) => j && typeof j === 'object')
+    .map(([id, j]) => ({ ...j, id: String(j.id ?? id), name: String(j.name ?? id),
+      state: typeof j.state === 'string' ? j.state : 'unknown' }));
+}
+
+/** Whether a workspace-relative path is a job script or spec the kit may submit: jobs/NAME.sh or
+ *  jobs/NAME.py (a spec is Python the kit runs, so nothing else qualifies). @param {string} rel */
+function isJobPath(rel) {
+  return /^jobs\/[^/\\]+\.(sh|py)$/.test(rel);
+}
+
+/** The JSON object a command printed, even after banner lines from a login profile: the last line
+ *  that starts with '{' (or the whole text). null if none parses. @param {string} text */
+function lastJson(text) {
+  const lines = String(text).split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].trimStart().startsWith('{')) continue;
+    try { return JSON.parse(lines.slice(i).join('\n')); } catch { /* try an earlier line */ }
+  }
+  try { return JSON.parse(text); } catch { return null; }
+}
+
+/** The submit picker's items, the safe choice active: Enter after an unexpected picker doesn't
+ *  submit. @param {{script: string, to?: string, points: string[], warnings: string[]}} check */
+function submitChoices(check) {
+  return {
+    yes: { label: '$(cloud-upload) Submit', description: check.to ? `copy to ${check.to} and qsub` : 'copy the project to the SCC and qsub' },
+    no: { label: "$(close) Don't submit", description: 'nothing is uploaded' },
+    active: 'no',
+  };
+}
+
+/** Whether version a (1.2.3) is newer than b. @param {string} a @param {string} b */
+function newerVersion(a, b) {
+  const n = (/** @type {string} */ v) => v.split(/[.+-]/).slice(0, 3).map(x => parseInt(x, 10) || 0);
+  const [x, y] = [n(a), n(b)];
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+}
+
 module.exports = {
   HEARTBEAT_MAX, jobView, summarize, nextPoll, waiting, shouldStartWatcher, dur, rel, clock,
-  parseHeartbeat, parsePolling, pollingFrom,
+  parseHeartbeat, parsePolling, pollingFrom, jobsOf, isJobPath, lastJson, submitChoices, newerVersion,
 };

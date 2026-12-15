@@ -4,7 +4,8 @@ This repo is the `scc-kit` package (the `scc` command) and the SCC Jobs VS Code 
 
 ## Safety
 - Never run ssh, scp, sftp, rsync to a remote, qsub or qdel, and never run the `scc` commands that contact the SCC or change a job record (`submit`, `session`, `queue`, `fetch`, `cancel`, `watch`, `keepalive`, `cluster`, `task` with any of these). Not through `python -m scc_kit`, `uvx` or `wsl` either. Real submits are mine.
-- Tests use scratch projects and a stub `scc` (`vscode/test/stub-scc`); keep it that way.
+- Tests use scratch projects and a stub `scc` (`vscode/test/stub-scc`); keep it that way. Tests that capture remote commands stub `ssh` and `rsync` on PATH (`tests/test_remote_commands.py`) and point the Host at 192.0.2.1.
+- `.claude/settings.json` runs the guard hook (`src/scc_kit/data/templates/scc-guard.sh`) on every Bash command here too. If it blocks something harmless, fix the hook (with a test in `tests/test_guard.py`), don't route around it.
 - Don't write to the real `~/.config/scc/config.toml` in tests: set `SCC_USER_CONFIG` (and `XDG_CACHE_HOME`) to scratch paths.
 
 ## Layout
@@ -18,13 +19,14 @@ This repo is the `scc-kit` package (the `scc` command) and the SCC Jobs VS Code 
   - `newjob.py`: `scc new`;
   - `jobs.py`: the job record and watcher;
   - `pool.py` and `run.py`: uploaded to jobs as `scc_pool.py` and `scc_run.py`; stdlib only, Python 3.8 syntax, no relative imports;
+  - `_io.py`: `atomic_write` for the local side (unique temp file, fsync, symlinks kept);
   - `doctor.py`, `vsix.py`.
 - `src/scc_kit/data/engine/`: the bash engine (scc-submit, scc-lib.sh, scc-preview, scc-task, scc-env) and the dashboard template. The CLI passes settings to it as environment variables (`Config.engine_env`, plus `SCC_ROOT`, `SCC_ENGINE`, `SCC_PY`, `SCC_KIT_VERSION`, `SCC_KIT_STAGE`).
-- `src/scc_kit/data/templates/scc.md`: Claude's instructions for projects (`@@NAME@@` placeholders filled by `init.write_claude_md`).
+- `src/scc_kit/data/templates/scc.md`: Claude's instructions for projects (`@@NAME@@` placeholders filled by `init.write_claude_md`); `scc-guard.sh`: the PreToolUse hook `scc init` writes to `.claude/hooks/` and registers through `claude-settings.json`.
 - `vscode/`: the extension, plain JavaScript with `@ts-check` and no build step. `hatch_build.py` zips it into the wheel with the package's version.
 - `legacy/`: the old scc-vscode-kit layout, kept for reference only (git-ignored).
 
 ## Checks before calling a change done
 - `PYTHONPATH=src python -m pytest -q` in WSL. The tests that need bash, rsync or fcntl are skipped on Windows.
-- `node vscode/test/model.test.js`, and the VS Code integration test after extension changes (header of `vscode/test/integration.js`).
+- `node vscode/test/model.test.js`, and the VS Code integration test after extension changes (header of `vscode/test/integration.js`; `make-project.sh` takes the project and the user-data folder, since `scc.cliPath` is a user setting).
 - Keep files LF; the version lives only in `src/scc_kit/__init__.py`.

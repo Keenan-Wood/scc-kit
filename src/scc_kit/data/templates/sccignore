@@ -9,9 +9,14 @@
 #   No '!' re-includes. For an ignored input that one job needs, put
 #   '# SCC-INCLUDE: path' in that job script instead.
 # Always skipped, no need to list: .git/ .venv/ (and any Python env) __pycache__/
-# node_modules/ .claude/ .vscode/ .scc/ .scc-kit/ *.vsix and the fetch_dirs (results/ logs/),
-# and credentials: .env .env.* .ssh/ .aws/ .gnupg/ .netrc .git-credentials .pypirc *.pem *.key
-# *.p12 *.pfx id_rsa* id_dsa* id_ecdsa* id_ed25519*.
+# node_modules/ .claude/ .vscode/ .scc/ .scc-kit/ *.vsix, the top-level fetch_dirs (results/ logs/),
+# and credentials, in any case (.ENV too): .env .env.* .envrc .netrc _netrc .git-credentials
+# .pypirc .pgpass .my.cnf .s3cfg .boto rclone.conf .vault-token kaggle.json credentials.json
+# client_secret*.json token.json token.pickle service-account*.json .Renviron and shell, R,
+# Python and psql histories, *.tfstate*; the folders .ssh/ .aws/ .gnupg/ .docker/ .kube/
+# .kaggle/ .huggingface/ .secrets/ .terraform/ .config/gcloud/ .config/gh/ and
+# .streamlit/secrets.toml; *.pem *.key *.p12 *.pfx *.ppk *.kdbx *.jks *.keystore *.ovpn *.gpg
+# and SSH keys id_rsa* id_dsa* id_ecdsa* id_ed25519*.
 #
 # Data: BU allows only Public and Internal data under /projectnb and /project. Restricted Use
 # data (e.g. HIPAA) may not be stored on the SCC at all; Confidential data only under

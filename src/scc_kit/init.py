@@ -9,6 +9,7 @@ leave .vscode/tasks.json.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import json
 import os
@@ -37,8 +38,10 @@ LEGACY_KEYS = {
     "LONG_POLL_MIN": "polling.long_min", "RESUME_EXIT": "resume_exit", "FETCH_DIRS": "fetch_dirs",
 }
 POINTER = ("SCC batch jobs: before writing, checking or discussing cluster jobs, read `.claude/scc.md` for "
-           "this project's SCC kit (capabilities, guidelines and rules); never run ssh, rsync, qsub or "
-           "`scc submit`.")
+           "this project's SCC kit (capabilities, guidelines and rules); never run commands that contact "
+           "the SCC or change the job record (ssh, rsync, qsub, qdel, `scc submit` and the others "
+           "scc.md lists): suggest them to the user instead.")
+GUARD = ".claude/hooks/scc-guard.sh"
 SECTION = "## SCC batch jobs"
 HEARTBEAT_MAX = 120
 
@@ -206,10 +209,18 @@ def create_config(path: Path, prefix: str, home: str, values: dict) -> None:
                          "where each comes from; scc config set KEY VALUE changes one)."}
     block = config.render(home, values, prefix, titles[home])
     if prefix:
+        if config.table_present(path, prefix):          # even an empty [tool.scc]: never a second one
+            merge_values(path, prefix, values, overwrite=True)
+            return
         text = path.read_text(encoding="utf-8") if path.is_file() else ""
-        config.write_text(path, text.rstrip("\n") + ("\n\n" if text.strip() else "") + block)
+        new = text.rstrip("\n") + ("\n\n" if text.strip() else "") + block
     else:
-        config.write_text(path, block)
+        new = block
+    try:
+        config.tomllib.loads(new)
+    except ValueError as e:
+        raise config.ConfigError(f"couldn't add the settings to {path} ({e}); nothing was changed") from None
+    config.write_text(path, new)
 
 
 def merge_values(path: Path, prefix: str, values: dict, overwrite: bool = False) -> list[str]:
@@ -220,8 +231,7 @@ def merge_values(path: Path, prefix: str, values: dict, overwrite: bool = False)
     for key, v in values.items():
         if key in current and not overwrite:
             continue
-        text = path.read_text(encoding="utf-8") if path.is_file() else ""
-        config.write_text(path, config.set_in_text(text, prefix, key, v))
+        config.set_in_file(path, prefix, key, v)
         done.append(key)
     return done
 
@@ -247,6 +257,24 @@ def write_claude_md(root: Path, cfg: config.Config, quiet: bool = False) -> str:
         status = "added" if old is None else "updated"
     if not quiet:
         note(".claude/scc.md", status)
+    return status
+
+
+def write_guard(root: Path, quiet: bool = False) -> str:
+    """.claude/hooks/scc-guard.sh: the PreToolUse hook that blocks SCC-contacting commands
+    (registered by write_settings); replaced on every `scc init`, like scc.md."""
+    text = (DATA / "scc-guard.sh").read_text(encoding="utf-8").replace("@@VERSION@@", __version__)
+    p = root / GUARD
+    old = p.read_text(encoding="utf-8") if p.is_file() else None
+    if old == text:
+        status = "unchanged"
+    else:
+        config.write_text(p, text)
+        status = "added" if old is None else "updated"
+    with contextlib.suppress(OSError):
+        p.chmod(p.stat().st_mode | 0o111)
+    if not quiet:
+        note(GUARD, status)
     return status
 
 
@@ -342,10 +370,13 @@ def write_settings(root: Path) -> None:
         return
     perms = tgt.setdefault("permissions", {})
     removed = added = 0
+    moved = set(src["permissions"].get("ask", [])) | set(src["permissions"].get("deny", []))
     for key in ("allow", "deny", "ask"):
         cur = perms.get(key)
         if isinstance(cur, list):
-            keep = [r for r in cur if not (isinstance(r, str) and OLD_RULE.search(r))]
+            # old kit rules, and rules that are now asked or denied (scc new/preview were allowed)
+            keep = [r for r in cur if not (isinstance(r, str) and (OLD_RULE.search(r)
+                                                                    or (key == "allow" and r in moved)))]
             removed += len(cur) - len(keep)
             perms[key] = keep
     for key, rules in src["permissions"].items():
@@ -354,6 +385,12 @@ def write_settings(root: Path) -> None:
             if r not in cur:
                 cur.append(r)
                 added += 1
+    # the guard hook: one PreToolUse entry running .claude/hooks/scc-guard.sh
+    hooks = tgt.setdefault("hooks", {})
+    pre = hooks.setdefault("PreToolUse", [])
+    if not any(GUARD in json.dumps(e) for e in pre if isinstance(e, dict)):
+        pre.extend(src["hooks"]["PreToolUse"])
+        added += 1
     if not (added or removed):
         note(rel, "unchanged")
         return
@@ -561,6 +598,7 @@ def run(root: Path, a: argparse.Namespace) -> int:
         config.write_text(root / ".sccignore", (DATA / "sccignore").read_text(encoding="utf-8"))
         note(".sccignore", "added (list the project's large unneeded paths)")
     write_claude_md(root, cfg)
+    write_guard(root)
     write_claude_pointer(root)
     write_settings(root)
     if (root / ".git").exists():

@@ -274,5 +274,38 @@ test('real record from this kit parses', () => {
   ui.statusBar(m); ui.tooltip(m, 'kit'); ui.pickEntries(m); ui.notices(m);
 });
 
+test('a malformed record does not stop the status bar (review X-M10)', () => {
+  const bad = { jobs: { 1: { id: '1', name: 'x' }, 2: null, 3: { state: 7, submitted: NOW }, 4: job('4') } };
+  const m = summarize(/** @type {any} */ (bad));
+  ui.statusBar(m); ui.tooltip(m, 'P'); ui.pickEntries(m); ui.notices(m);
+  assert.equal(model.jobsOf(/** @type {any} */ (bad)).length, 3);
+  assert.ok(model.nextPoll(/** @type {any} */ (bad), model.parsePolling(''), NOW));
+  summarize(/** @type {any} */ ({ jobs: 'nonsense' }));
+});
+
+test('only jobs/NAME.sh and jobs/NAME.py can be submitted (review S-2)', () => {
+  assert.ok(model.isJobPath('jobs/sweep.sh') && model.isJobPath('jobs/sweep.py'));
+  for (const p of ['src/train.py', 'jobs/sub/x.py', 'x/jobs/a.sh', 'jobs/a.txt', '/abs/jobs/a.sh', 'jobs\\a.py']) {
+    assert.ok(!model.isJobPath(p), p);
+  }
+});
+
+test('the submit picker defaults to not submitting (review U-3)', () => {
+  const c = model.submitChoices({ script: 'jobs/a.sh', to: 'scc:/projectnb/lab/me/p', points: [], warnings: [] });
+  assert.equal(c.active, 'no');
+  assert.match(c.yes.description, /scc:\/projectnb\/lab\/me\/p/);
+});
+
+test('JSON after profile banners is still read (review X-M7)', () => {
+  assert.deepEqual(model.lastJson('Welcome!\nmodule loaded\n{"user": "/u", "project": null}\n'), { user: '/u', project: null });
+  assert.deepEqual(model.lastJson('{\n  "a": 1\n}'), { a: 1 });
+  assert.equal(model.lastJson('no json here'), null);
+});
+
+test('only a newer CLI prompts an extension update (no downgrades)', () => {
+  assert.ok(model.newerVersion('1.0.1', '1.0.0') && model.newerVersion('1.10.0', '1.9.9'));
+  assert.ok(!model.newerVersion('1.0.0', '1.0.1') && !model.newerVersion('1.0.0', '1.0.0'));
+});
+
 console.log(failures ? `${failures} failed` : 'all passed');
 process.exitCode = failures ? 1 : 0;

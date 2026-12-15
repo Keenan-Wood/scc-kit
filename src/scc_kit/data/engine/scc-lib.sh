@@ -12,9 +12,11 @@ die()  { echo "✗ $*" >&2; exit 1; }
 ENV_BUILD_CORES=4
 ENV_BUILD_HRT=2:00:00
 warn() { echo "! $*"; }
-secs() { # H:MM:SS or seconds -> seconds
-  local IFS=:; read -ra p <<< "$1"
-  case ${#p[@]} in 1) echo $((10#${p[0]}));; 3) echo $((10#${p[0]}*3600 + 10#${p[1]}*60 + 10#${p[2]}));; *) echo -1;; esac
+secs() { # SGE time (seconds, or H:M:S where an empty field is 0: 100::0 = 100 h) -> seconds;
+  # anything else prints nothing and returns 1, so a caller can't mistake it for a small value
+  if [[ $1 =~ ^[0-9]+$ ]]; then echo $((10#$1)); return 0; fi
+  [[ $1 =~ ^([0-9]*):([0-9]*):([0-9]*)$ ]] || return 1
+  echo $(( 10#${BASH_REMATCH[1]:-0} * 3600 + 10#${BASH_REMATCH[2]:-0} * 60 + 10#${BASH_REMATCH[3]:-0} ))
 }
 # SSH options for every kit connection. An idle master with no traffic gets dropped
 # silently by firewalls/NAT (or by sleep and network changes); the next ssh through it
@@ -24,14 +26,6 @@ SSH_OPTS=(-o ServerAliveInterval=60 -o ServerAliveCountMax=3 -o ConnectTimeout=2
 # SCC_BATCH=1 (set by the watcher): only use an open session, never attempt a login
 if [[ ${SCC_BATCH:-} == 1 ]]; then SSH_OPTS+=(-o BatchMode=yes); fi
 export RSYNC_RSH="ssh ${SSH_OPTS[*]}"
-
-scc_session_ok() { # close a master whose connection died, so the next ssh logs in at once
-  ssh -O check "$SCC_HOST" 2>/dev/null || return 0         # no master: next ssh logs in
-  timeout "${SCC_SESSION_TIMEOUT:-20}" ssh "${SSH_OPTS[@]}" -o BatchMode=yes "$SCC_HOST" true \
-    </dev/null >/dev/null 2>&1 && return 0
-  warn "SCC session not responding (sleep or network change?); closing it - log in again"
-  ssh -O exit "$SCC_HOST" 2>/dev/null || ssh -O stop "$SCC_HOST" 2>/dev/null || true
-}
 
 human() { # bytes -> "12.3 MB"
   awk -v b="$1" 'BEGIN { split("B KB MB GB TB", u); i = 1
@@ -51,15 +45,53 @@ local_envs() { # project-relative dirs holding a venv (pyvenv.cfg) or conda env 
 # (they only work on the machine that built them; jobs get theirs from scc-env), and
 # SECRET_EXCLUDES: credentials and keys have no business on a shared cluster.
 # EXCLUDES = BASE_EXCLUDES + the project's .sccignore.
-SECRETS=(.env '.env.*' .ssh/ .aws/ .gnupg/ .netrc .git-credentials .pypirc '*.pem' '*.key' '*.p12'
-         '*.pfx' 'id_rsa*' 'id_dsa*' 'id_ecdsa*' 'id_ed25519*')
+# Lower case; matched in any case (a Windows drive doesn't tell .ENV from .env). A pattern
+# with an inner / (.config/gcloud/) is a path from the project root.
+SECRETS=(
+  .env '.env.*' .envrc .netrc _netrc .git-credentials .pypirc .pgpass .my.cnf .s3cfg .boto
+  rclone.conf .vault-token kaggle.json credentials.json 'client_secret*.json' token.json
+  token.pickle 'service-account*.json' .renviron .rhistory .bash_history .python_history
+  .psql_history '*.tfstate' '*.tfstate.*'
+  .ssh/ .aws/ .gnupg/ .docker/ .kube/ .kaggle/ .huggingface/ .secrets/ .terraform/
+  .config/gcloud/ .config/gh/ .streamlit/secrets.toml
+  '*.pem' '*.key' '*.p12' '*.pfx' '*.ppk' '*.kdbx' '*.jks' '*.keystore' '*.ovpn' '*.gpg'
+  'id_rsa*' 'id_dsa*' 'id_ecdsa*' 'id_ed25519*'
+)
+any_case() { # rsync patterns are case-sensitive: .env -> .[eE][nN][vV]
+  local s=$1 out="" c i
+  for (( i = 0; i < ${#s}; i++ )); do
+    c=${s:i:1}
+    if [[ $c == [a-z] ]]; then out+="[$c${c^^}]"; else out+=$c; fi
+  done
+  printf '%s' "$out"
+}
+is_secret() { # PATH (project-relative) -> status 0 and the pattern on stdout if it's credentials
+  local p=${1,,} s part parts
+  IFS=/ read -ra parts <<< "$p"
+  for s in "${SECRETS[@]}"; do
+    s=${s%/}
+    if [[ $s == */* ]]; then
+      if [[ /$p/ == */"$s"/* ]]; then printf '%s' "$s"; return 0; fi
+      continue
+    fi
+    for part in "${parts[@]}"; do
+      # shellcheck disable=SC2053  # $s is a pattern
+      if [[ $part == $s ]]; then printf '%s' "$s"; return 0; fi
+    done
+  done
+  return 1
+}
 build_excludes() {
   local d
   BASE_EXCLUDES=(--exclude .git/ --exclude .venv/ --exclude __pycache__/ --exclude node_modules/
                  --exclude .claude/ --exclude .vscode/ --exclude .scc/ --exclude /.envs/
                  --exclude /.scc-kit/ --exclude '*.vsix')
-  for d in "${SECRETS[@]}"; do BASE_EXCLUDES+=(--exclude "$d"); done
-  for d in $FETCH_DIRS; do BASE_EXCLUDES+=(--exclude "$d/"); done
+  for d in "${SECRETS[@]}"; do
+    if [[ ${d%/} == */* ]]; then BASE_EXCLUDES+=(--exclude "/$(any_case "$d")")    # a path from the root
+    else BASE_EXCLUDES+=(--exclude "$(any_case "$d")"); fi
+  done
+  # only the top-level folders: src/pkg/results/ is code and is uploaded (review E-4)
+  for d in $FETCH_DIRS; do BASE_EXCLUDES+=(--exclude "/$d/"); done
   mapfile -t ENVS < <(local_envs)
   for d in "${ENVS[@]}"; do BASE_EXCLUDES+=(--exclude "/$d/"); done
   EXCLUDES=("${BASE_EXCLUDES[@]}")
@@ -95,16 +127,11 @@ job_includes() { # '# SCC-INCLUDE: a/ b.csv  # note' lines of SCRIPT -> INCLUDES
         echo "✗ SCC-INCLUDE '$p': must be a path inside the project"; errs=1; continue
       fi
       if [[ ! -e $p ]]; then echo "✗ SCC-INCLUDE $p: not found"; errs=1; continue; fi
-      local s part
-      for part in ${p//\// }; do
-        for s in "${SECRETS[@]}"; do
-          # shellcheck disable=SC2053  # $s is a pattern
-          if [[ $part == ${s%/} ]]; then
-            echo "✗ SCC-INCLUDE $p: looks like credentials or a key ($s), which are never uploaded"
-            errs=1; continue 3
-          fi
-        done
-      done
+      local s
+      if s=$(is_secret "$p"); then
+        echo "✗ SCC-INCLUDE $p: looks like credentials or a key ($s), which are never uploaded"
+        errs=1; continue
+      fi
       for d in $FETCH_DIRS; do
         if [[ $p == "$d" || $p == "$d"/* ]]; then
           echo "✗ SCC-INCLUDE $p: inside $d/, which is never uploaded (it holds results fetched from the SCC)"
@@ -153,7 +180,7 @@ upload_preview() { # what submit would upload: local rsync dry run, no SCC conta
 # preferred over gpu_type; gpu_type takes no memory suffix; the scheduler sets CUDA_VISIBLE_DEVICES
 # and jobs must not change it; shared GPU jobs run at most 48 h). The per-job/concurrent GPU cap
 # and the cores-per-GPU cap are the kit's (BU states none): GPU nodes have 4 GPUs and ~32 cores.
-check_gpus() { # uses gpus gpu_c gpu_type gpu_mem slots t tc hrt script; sets errs=1 on problems
+check_gpus() { # uses gpus gpu_c gpu_type gpu_mem slots t tc hrt hrt_s script; sets errs=1 on problems
   local maxg=${MAX_GPUS:-4} sharedg=${SHARED_GPUS:-2} cpg=${MAX_CORES_PER_GPU:-8} n k
   GPU_SNAPSHOT=()
   if [[ -z $gpus ]]; then
@@ -189,7 +216,7 @@ check_gpus() { # uses gpus gpu_c gpu_type gpu_mem slots t tc hrt script; sets er
   if [[ -n $gpu_mem && ! $gpu_mem =~ ^[0-9]+G$ ]]; then
     echo "✗ -l gpu_memory=$gpu_mem: expected whole gigabytes such as 40G"; errs=1
   fi
-  if [[ -n $hrt ]] && (( $(secs "$hrt") > 48 * 3600 )); then
+  if [[ -n $hrt_s ]] && (( hrt_s > 48 * 3600 )); then
     echo "✗ h_rt=$hrt: GPU jobs on shared nodes run at most 48:00:00"; errs=1
   fi
   if grep -vE '^[[:space:]]*#' "$script" | grep -qE '(^|[;&|(])[[:space:]]*(export[[:space:]]+|env[[:space:]]+)?CUDA_VISIBLE_DEVICES='; then
@@ -265,6 +292,11 @@ prepare_job() {
   set +f
 
   # ---- checks ----
+  # h_rt in seconds, read once; an unreadable value is an error (never a silent pass)
+  hrt_s=""
+  if [[ -n $hrt ]] && ! hrt_s=$(secs "$hrt"); then
+    echo "✗ can't read h_rt=$hrt: expected HH:MM:SS (e.g. 12:00:00) or seconds"; errs=1; hrt_s=""
+  fi
   head -1 "$script" | grep -q '^#!/bin/bash -l' || warn "first line should be '#!/bin/bash -l' (needed for module load)"
   (( cwd )) || warn "no '#\$ -cwd': the job will start in your home directory, not the project"
   [[ -z $(tail -c1 "$script") ]] || { echo "✗ file must end with a newline"; errs=1; }
@@ -281,9 +313,10 @@ prepare_job() {
   [[ $P == "$PROJECT" ]] || { echo "✗ needs '#\$ -P $PROJECT' (found: '${P:-none}')"; errs=1; }
   if [[ $REQUIRE_BUYIN == 1 && $buyin != 1 ]]; then echo "✗ needs '#\$ -l buyin'"; errs=1; fi
   if [[ -z $hrt ]]; then echo "✗ needs an explicit '#\$ -l h_rt=HH:MM:SS'"; errs=1
-  elif (( $(secs "$hrt") > 720 * 3600 )); then echo "✗ h_rt=$hrt exceeds 720:00:00, the SCC's longest run time"; errs=1
-  elif (( $(secs "$hrt") < 0 || $(secs "$hrt") > $(secs "$MAX_HRT") )); then echo "✗ h_rt=$hrt exceeds $MAX_HRT"; errs=1
-  elif (( buyin == 0 && $(secs "$hrt") > 12 * 3600 )); then
+  elif [[ -z $hrt_s ]]; then :                                   # unreadable: reported above
+  elif (( hrt_s > 720 * 3600 )); then echo "✗ h_rt=$hrt exceeds 720:00:00, the SCC's longest run time"; errs=1
+  elif (( hrt_s > $(secs "$MAX_HRT") )); then echo "✗ h_rt=$hrt exceeds $MAX_HRT"; errs=1
+  elif (( buyin == 0 && hrt_s > 12 * 3600 )); then
     warn "h_rt=$hrt is over 12:00:00: most buy-in nodes only run other groups' jobs of 12 hours or less, so this job waits for the shared nodes"
   fi
   [[ $slots =~ ^[0-9]+$ ]] || { echo "✗ can't read -pe slots ('$slots')"; errs=1; slots=1; }

@@ -9,7 +9,10 @@ import pytest
 
 SRC = Path(__file__).resolve().parent.parent / "src"
 LINUX = os.name != "nt" and shutil.which("bash") and shutil.which("rsync")
-needs_linux = pytest.mark.skipif(not LINUX, reason="needs bash, rsync and fcntl (run the tests in WSL)")
+# Skipped elsewhere (e.g. Windows Python), but never in CI: there a missing rsync must fail the
+# run, not leave the engine untested behind a green result.
+needs_linux = pytest.mark.skipif(not LINUX and not os.environ.get("CI"),
+                                 reason="needs bash, rsync and fcntl (run the tests in WSL)")
 
 MODEL = '''\
 def run_case(phi, seed, out=None):

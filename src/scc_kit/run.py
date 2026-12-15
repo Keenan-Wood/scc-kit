@@ -11,10 +11,11 @@ from the project root, with the job's own Python (the SCC env from uv.lock, if a
 - JSON is an object (keyword arguments) or a list (positional arguments).
 - A return value other than None is saved as JSON in ``results/.runs/NAME/N.json``
   (``repr`` for values JSON can't hold), so a small function needn't write files itself.
-- Exit status: 0 on success; 1 if the function raised (the traceback is printed); 3 if it
-  saved its work and stopped early: ``raise SystemExit(3)`` (works anywhere) or ``raise
-  scc_kit.Stop()`` (inside jobs, ``scc_kit`` is provided by this runner if the job's Python
-  doesn't have the package). 3 shows as "stopped · resubmit" and a resubmit continues.
+- Exit status: 0 on success; 1 if the function raised (the traceback is printed); the
+  ``resume_exit`` status (3 unless set otherwise; SCC_RESUME_EXIT in jobs) if it saved its
+  work and stopped early: ``raise scc_kit.Stop()`` (inside jobs, ``scc_kit`` is provided by
+  this runner if the job's Python doesn't have the package) or ``raise SystemExit(3)`` with
+  that status. It shows as "stopped · resubmit" and a resubmit continues.
 - ``SCC_DEADLINE`` (epoch seconds), when the job sets one, is passed through unchanged;
   ``scc_kit.deadline_left()`` returns the seconds left (inf without one).
 
@@ -31,11 +32,18 @@ import traceback
 import types
 from pathlib import Path
 
-RESUME_EXIT = 3
+def resume_exit() -> int:
+    """The 'saved and stopped, resubmit' exit status: SCC_RESUME_EXIT (as qsub passes it to
+    jobs) or RESUME_EXIT, else 3; as in scc_pool.py."""
+    try:
+        return int(os.environ.get("SCC_RESUME_EXIT") or os.environ.get("RESUME_EXIT") or "3") or 3
+    except ValueError:
+        return 3
 
 
 class Stop(Exception):
-    """Raise after saving state: the call exits with status 3 (resubmit to continue)."""
+    """Raise after saving state: the call exits with the resume status (3 unless set
+    otherwise), shown as "stopped · resubmit"."""
 
 
 def deadline_left() -> float:
@@ -95,7 +103,7 @@ def save_result(job: str, call: str, value) -> Path:
         text = json.dumps(value, indent=1, default=repr)
     except (TypeError, ValueError):
         text = json.dumps(repr(value))
-    tmp = out.with_name(out.name + ".tmp")
+    tmp = out.with_name(".{}.{}.tmp".format(out.name, os.getpid()))   # unique per writer
     tmp.write_text(text + "\n", encoding="utf-8")
     os.replace(str(tmp), str(out))
     return out
@@ -121,11 +129,13 @@ def main(argv=None) -> int:
         value = func(**args) if isinstance(args, dict) else func(*args) if isinstance(args, list) else func(args)
     except stop_types as e:
         print(f"scc_run: stopped early ({e or 'saved'}); resubmit to continue", flush=True)
-        return RESUME_EXIT
+        return resume_exit()
     except SystemExit as e:
+        if e.code is not None and not isinstance(e.code, int):
+            print(f"scc_run: {e.code}", file=sys.stderr, flush=True)   # SystemExit("message")
         code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
-        if code == RESUME_EXIT:
-            print("scc_run: stopped early (exit 3); resubmit to continue", flush=True)
+        if code == resume_exit():
+            print(f"scc_run: stopped early (exit {code}); resubmit to continue", flush=True)
         return code
     except Exception:                                      # noqa: BLE001
         traceback.print_exc()

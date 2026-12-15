@@ -63,19 +63,30 @@ function processCommand(args, folder) {
 function run(args, folder, timeout = 30_000) {
   const c = processCommand(args, folder);
   return new Promise(resolve => {
-    cp.execFile(c.file, c.args, { cwd: c.cwd, timeout, windowsHide: true, maxBuffer: 4 << 20 },
+    cp.execFile(c.file, c.args, { cwd: c.cwd, timeout, windowsHide: true, maxBuffer: 4 << 20, env: childEnv() },
       (error, stdout, stderr) => {
-        const code = error ? (typeof error.code === 'number' ? error.code : 127) : 0;
-        resolve({ code, stdout: String(stdout), stderr: String(stderr) });
+        if (error && typeof error.code !== 'number') {       // it didn't run, or didn't finish: say why
+          const why = error.killed ? `no answer within ${timeout / 1000} s (WSL may still be starting; try again)`
+            : error.code === 'ENOENT' ? `${c.file} not found`
+              : String(error.code || error.message);
+          resolve({ code: -1, stdout: String(stdout), stderr: `${String(stderr)}\n${why}` });
+          return;
+        }
+        resolve({ code: error ? Number(error.code) : 0, stdout: String(stdout), stderr: String(stderr) });
       });
   });
+}
+
+/** The environment for wsl.exe and bash: WSL_UTF8 makes wsl.exe's own messages readable. */
+function childEnv() {
+  return { ...process.env, WSL_UTF8: '1' };
 }
 
 /** Start `scc ARGS` in the background, detached (keepalive, starting the watcher). */
 function spawnDetached(/** @type {string[]} */ args, /** @type {vscode.WorkspaceFolder} */ folder) {
   const c = processCommand(args, folder);
   try {
-    const child = cp.spawn(c.file, c.args, { cwd: c.cwd, detached: true, windowsHide: true, stdio: 'ignore' });
+    const child = cp.spawn(c.file, c.args, { cwd: c.cwd, detached: true, windowsHide: true, stdio: 'ignore', env: childEnv() });
     child.on('error', () => { /* reported by the CLI check */ });
     child.unref();
   } catch { /* reported by the CLI check */ }

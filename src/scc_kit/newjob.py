@@ -25,7 +25,7 @@ scc new NAME --command "python fit.py --seed {seed}" --grid seed=0:20 --minutes 
 scc new NAME --run "python scripts/train.py" --minutes 240 --gpus 1
 scc new jobs/NAME.py --pilot  /  --from-pilot      time a few calls first, then size the job
 scc new NAME --template array|single|pool          a template to fill in by hand
-scc new --example sum_test|gpu_test|fetch_test|pool_test
+scc new --example sum_test|gpu_test|fetch_test|pool_test|net_test
 """
 
 
@@ -58,7 +58,9 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
     o.add_argument("--template", choices=("array", "single", "pool"))
     o.add_argument("--example", choices=sorted(EXAMPLES))
     o.add_argument("--dry-run", action="store_true", help="show the plan, write nothing")
-    o.add_argument("--force", action="store_true", help="replace files not made by scc new")
+    o.add_argument("--force", action="store_true",
+                   help="replace existing files: jobs/NAME.py when making it from flags, and job "
+                        "scripts or examples not made by scc new")
 
 
 def say(msg: str) -> None:
@@ -81,8 +83,7 @@ def run(a: argparse.Namespace) -> int:
         if a.call or a.command or a.run:
             if not a.target:
                 return err("give the job a name: scc new NAME --call ...", 2)
-            spec = spec_from_flags(root, a)
-            return generate(root, cfg, spec, a)
+            return from_flags(root, cfg, a)
         if a.target:
             spec = root / "jobs" / f"{a.target}.py"
             if spec.is_file():
@@ -101,7 +102,7 @@ def run(a: argparse.Namespace) -> int:
         return 130
 
 
-def spec_from_flags(root: Path, a: argparse.Namespace) -> Path:
+def spec_from_flags(root: Path, a: argparse.Namespace) -> tuple[Path, str]:
     name = a.target
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", name):
         raise jobgen.SpecError(f"job name {name!r}: a letter first, then letters, digits, '_', '-' or '.'")
@@ -133,9 +134,27 @@ def spec_from_flags(root: Path, a: argparse.Namespace) -> Path:
         calls = [("command", a.command, params)]
     else:
         calls = [("run", a.run, {})]
-    config.write_text(path, jobgen.spec_source(name, settings, calls))
-    say(f"wrote jobs/{name}.py (the spec: edit it and run `scc new jobs/{name}.py` to remake the job)")
-    return path
+    return path, jobgen.spec_source(name, settings, calls)
+
+
+def from_flags(root: Path, cfg, a: argparse.Namespace) -> int:
+    """Write the spec, make the job from it; keep the spec only if that worked and this isn't a
+    dry run (a failed or dry run leaves things as they were, so the same command can run again)."""
+    path, source = spec_from_flags(root, a)
+    previous = path.read_text(encoding="utf-8") if path.is_file() else None
+    config.write_text(path, source)
+    kept = False
+    try:
+        rc = generate(root, cfg, path, a)
+        kept = rc == 0 and not a.dry_run
+        return rc
+    finally:
+        if kept:
+            say(f"wrote jobs/{path.name} (the spec: edit it and run `scc new jobs/{path.name}` to remake the job)")
+        elif previous is None:
+            path.unlink(missing_ok=True)
+        else:
+            config.write_text(path, previous)
 
 
 def generate(root: Path, cfg, spec: Path, a: argparse.Namespace, from_wizard: bool = False) -> int:

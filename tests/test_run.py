@@ -21,7 +21,7 @@ def test_python38_syntax_and_stdlib_only(name):
             assert node.module in ("__future__", "typing", "pathlib", "dataclasses", "xml.sax.saxutils"), node.module
 
 
-def runner(tmp_path, *args):
+def runner(tmp_path, *args, env=None):
     """Run run.py as a script, the way jobs do (as $SCC_KIT/scc_run.py), without scc_kit importable."""
     (tmp_path / "src").mkdir(exist_ok=True)
     (tmp_path / "src" / "model.py").write_text(MODEL)
@@ -33,7 +33,8 @@ def runner(tmp_path, *args):
     script = tmp_path / "kit" / "scc_run.py"
     script.parent.mkdir(exist_ok=True)
     script.write_text((PKG / "run.py").read_text())
-    return subprocess.run([sys.executable, "-I", str(script), *args], cwd=tmp_path, capture_output=True, text=True)
+    return subprocess.run([sys.executable, "-I", str(script), *args], cwd=tmp_path, capture_output=True, text=True,
+                          env=env)
 
 
 def test_file_target_saves_return_value(tmp_path):
@@ -64,3 +65,23 @@ def test_stop_and_systemexit3_mean_resubmit(tmp_path):
 def test_bad_target_and_json(tmp_path):
     assert runner(tmp_path, "src/model.py:nothere").returncode == 1
     assert runner(tmp_path, "src/model.py:run_case", "{bad").returncode == 2
+
+
+def test_resume_status_follows_the_setting(tmp_path):
+    """Review D-9: Stop exits with resume_exit (SCC_RESUME_EXIT in jobs), not a fixed 3."""
+    import os
+    base = {k: v for k, v in os.environ.items() if "RESUME_EXIT" not in k}
+    r = runner(tmp_path, "pkg.mod:stop", "{}", env=base)
+    assert r.returncode == 3, r.stdout + r.stderr
+    r = runner(tmp_path, "pkg.mod:stop", "{}", env={**base, "SCC_RESUME_EXIT": "4"})
+    assert r.returncode == 4 and "stopped early" in r.stdout
+
+
+def test_systemexit_message_is_printed(tmp_path):
+    (tmp_path / "pkg").mkdir(exist_ok=True)
+    r = runner(tmp_path, "pkg.mod:f", "{}")             # sets up the package; f needs 'a'
+    (tmp_path / "pkg" / "mod.py").write_text("def bail():\n    raise SystemExit('input file missing')\n")
+    script = tmp_path / "kit" / "scc_run.py"
+    r = subprocess.run([sys.executable, "-I", str(script), "pkg.mod:bail", "{}"], cwd=tmp_path,
+                       capture_output=True, text=True)
+    assert r.returncode == 1 and "input file missing" in r.stderr

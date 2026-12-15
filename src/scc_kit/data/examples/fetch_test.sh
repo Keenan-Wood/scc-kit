@@ -37,9 +37,17 @@ start=$(( (SGE_TASK_ID - 1) * CHUNK + 1 ))
 end=$(( start + CHUNK - 1 )); (( end > N )) && end=$N
 echo "array task $SGE_TASK_ID on $HOSTNAME: commands $start-$end of $N"
 
-grep -vE '^[[:space:]]*(#|$)' "$TASKS" | sed -n "${start},${end}p" | while IFS= read -r cmd; do
-  echo "=== $cmd"
+fail=0 stopped=0
+while IFS= read -r cmd; do
+  echo "=== start $cmd"
   t0=$(date +%s)
   bash -c "$cmd" < /dev/null
-  echo "=== exit $? after $(( $(date +%s) - t0 )) s"
-done
+  rc=$?
+  echo "=== exit $rc after $(( $(date +%s) - t0 )) s | $cmd"
+  if (( rc == ${SCC_RESUME_EXIT:-3} )); then stopped=1; elif (( rc != 0 )); then fail=1; fi
+done < <(grep -vE '^[[:space:]]*(#|$)' "$TASKS" | sed -n "${start},${end}p")
+# the task's exit status is what qacct, the status bar and the dashboard report:
+# 1 if any command failed, 3 (resume_exit) if one stopped to be resubmitted, else 0
+(( fail )) && exit 1
+(( stopped )) && exit "${SCC_RESUME_EXIT:-3}"
+exit 0

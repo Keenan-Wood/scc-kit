@@ -2,10 +2,12 @@
 //   code --extensionDevelopmentPath=<repo>/vscode --extensionTestsPath=<repo>/vscode/test/integration.js \
 //        --user-data-dir <scratch>/udd --extensions-dir <scratch>/ext --disable-extensions \
 //        --disable-workspace-trust <project>
-// <project> (made by test/make-project.sh) has scc.toml, jobs/x.sh, a job record with one active
-// job and a stale heartbeat, and .vscode/settings.json pointing scc.cliPath at test/stub-scc,
-// a stand-in for the scc command that appends its arguments to scc-calls.txt. Nothing real
-// is checked, submitted or cancelled. Results go to <project>/scc-status-test.json.
+// <project> and <scratch>/udd are made by `test/make-project.sh <project> <scratch>/udd`: scc.toml,
+// jobs/x.sh, src/train.py, a job record with one active job and a stale heartbeat, and in the
+// user settings (udd) scc.cliPath pointing at test/stub-scc, a stand-in for the scc command that
+// appends its arguments to scc-calls.txt. The test stops at once unless scc.cliPath is that
+// stub, so nothing real is ever checked, submitted or cancelled. Results go to
+// <project>/scc-status-test.json; the process exits 1 if any check failed.
 'use strict';
 const vscode = require('vscode');
 
@@ -28,6 +30,14 @@ async function run() {
   };
   const out = { pass: [], fail: [], info: {} };
   const check = (name, ok, detail) => (ok ? out.pass : out.fail).push(detail ? `${name}: ${detail}` : name);
+
+  // safety first: only ever the stub (a missing user setting would run the real scc)
+  const cliPath = String(vscode.workspace.getConfiguration('scc').get('cliPath', ''));
+  if (!cliPath.endsWith('/stub-scc')) {
+    check('scc.cliPath is the stub (set by make-project.sh in the user settings)', false, cliPath || '(empty)');
+    await write('scc-status-test.json', JSON.stringify(out, null, 2));
+    throw new Error(`scc.cliPath is '${cliPath}', not the stub: stopped before running anything`);
+  }
 
   const ext = vscode.extensions.all.find(e => e.packageJSON.name === 'scc-status');
   const api = await ext.activate();
@@ -73,6 +83,14 @@ async function run() {
     api._testAnswerSubmit(undefined);
   }
 
+  // a Python file outside jobs/ is never checked or run as a spec (Ctrl+Alt+S in a module)
+  await write('scc-calls.txt', '');
+  await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri('src/train.py')));
+  await vscode.commands.executeCommand('scc.submit');
+  await sleep(3000);
+  check('submit refuses src/train.py', !(await calls()).some(l => l.includes('precheck')), (await calls()).join(' | '));
+  await vscode.window.showTextDocument(doc);                     // back to the job script
+
   // the provided submit-check task resolves ${relativeFile}
   await write('scc-calls.txt', '');
   await write('scc-check-exit.txt', '1');
@@ -102,7 +120,15 @@ async function run() {
   c = await waitFor(x => x.some(l => l.includes('-- queue')));
   check('refresh runs scc queue (logged)', c.includes('task queue -- queue'), c.join(' | '));
 
+  // tasks started from Run Task (not a command) also keep WSL running
+  await write('scc-calls.txt', '');
+  const fetchTask = (await vscode.tasks.fetchTasks({ type: 'scc' })).find(x => x.definition.task === 'fetch');
+  await vscode.tasks.executeTask(fetchTask);
+  c = await waitFor(x => x.some(l => l.includes('-- fetch')) && x.includes('keepalive'));
+  check('a task from Run Task starts the keepalive', process.platform !== 'win32' || c.includes('keepalive'), c.join(' | '));
+
   await write('scc-status-test.json', JSON.stringify(out, null, 2));
+  if (out.fail.length) throw new Error(`${out.fail.length} check(s) failed: see scc-status-test.json`);
 }
 
 module.exports = { run };

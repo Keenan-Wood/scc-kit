@@ -1,6 +1,6 @@
 # SCC Jobs
 
-The VS Code front end of **scc-kit** (the `scc` command, installed in WSL). It shows the local job record (`.scc/jobs.json`) in the status bar, and runs `scc` for everything else: **SCC: New Job…**, **SCC: Submit Job Script** (Ctrl+Alt+S, or the cloud button on `jobs/*.sh` and `jobs/*.py`), **Open Session**, **Refresh Queue** (Ctrl+Alt+Q), **Fetch Results**, **Cancel Job…**, **Open/Show Settings**, **Set Up Project**, **Check Setup**. The same commands appear under **Tasks: Run Task → scc**; no `.vscode/tasks.json` is needed. The extension itself never writes the record or contacts the SCC.
+The VS Code front end of **scc-kit** (the `scc` command, installed in WSL). It shows the local job record (`.scc/jobs.json`) in the status bar, and runs `scc` for everything else: **SCC: New Job…**, **SCC: Submit Job Script** (Ctrl+Alt+S in `jobs/*.sh` and `jobs/*.py`, or the cloud button there), **Open Session**, **Refresh Queue**, **Fetch Results**, **Cancel Job…**, **Open/Show Settings**, **Set Up Project**, **Check Setup**. The same commands appear under **Tasks: Run Task → scc**; no `.vscode/tasks.json` is needed. The extension itself never writes the record or contacts the SCC.
 
 It works in folders opened in Windows (it runs `scc` through `wsl.exe` and keeps WSL running while needed) or through WSL. It activates in projects with `scc.toml` or `[tool.scc]` in `pyproject.toml`; in an old-style project (`tools/scc.conf`) it offers to migrate it with `scc init`. If `scc` can't be found, it offers to install it; `scc.cliPath` names it explicitly. The **Get started with SCC Jobs** walkthrough covers the setup.
 
@@ -45,7 +45,13 @@ The extension comes with the `scc` command, at the same version:
 scc extension install
 ```
 
-Then reload open VS Code windows. After `uv tool upgrade scc-kit`, run it again (VS Code also offers to when the versions differ).
+Then reload open VS Code windows. After installing a newer release of the `scc` command, run it again (VS Code also offers to when the command is newer).
+
+## Keys and safety
+
+- **Ctrl+Alt+S** submits only from a job script or spec in `jobs/`. On keyboards where AltGr is Ctrl+Alt (German, Polish, …), rebind it in **Keyboard Shortcuts** (search "SCC: Submit"); there is no default key for Refresh Queue.
+- The submit picker starts on **Don't submit** and shows the destination (`host:remote_dir`). The cancel dialog's buttons are **Delete job (qdel)** and **Keep job**.
+- `scc.cliPath` and `scc.installSource` can only be set in your user settings, not by a workspace.
 
 ## About
 

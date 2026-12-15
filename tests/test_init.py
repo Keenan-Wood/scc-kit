@@ -14,9 +14,32 @@ def test_fresh_project_files(proj):
     md = (proj / ".claude" / "scc.md").read_text()
     assert md.startswith("<!-- scc-kit ") and "project `lab`" in md and "@@" not in md
     assert (proj / "CLAUDE.md").read_text().strip().endswith(POINTER)
-    s = json.loads((proj / ".claude" / "settings.json").read_text())["permissions"]
-    assert "Bash(scc preview:*)" in s["allow"] and "Bash(scc submit:*)" in s["deny"]
+    settings = json.loads((proj / ".claude" / "settings.json").read_text())
+    s = settings["permissions"]
+    assert "Bash(scc preview:*)" in s["ask"] and "Bash(scc new:*)" in s["ask"]       # they run spec Python
+    assert "Bash(scc preview:*)" not in s["allow"] and "Bash(scc submit:*)" in s["deny"]
+    guard = proj / ".claude" / "hooks" / "scc-guard.sh"
+    assert guard.is_file() and "@@" not in guard.read_text()
+    cmds = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
+    assert cmds == ['bash "$CLAUDE_PROJECT_DIR/.claude/hooks/scc-guard.sh"']
     assert not (proj / "tools").exists() and not (proj / ".vscode").exists()
+
+
+def test_settings_from_an_older_kit_are_moved_to_ask(proj, scc):
+    """A project set up by 1.0.0 allowed scc new/preview; init now asks, and adds the hook once."""
+    p = proj / ".claude" / "settings.json"
+    s = json.loads(p.read_text())
+    s["permissions"]["allow"] += ["Bash(scc preview:*)", "Bash(scc new:*)", "Bash(make:*)"]
+    s["permissions"].pop("ask")
+    s["hooks"] = {"PreToolUse": [{"matcher": "Edit", "hooks": [{"type": "command", "command": "mine.sh"}]}]}
+    p.write_text(json.dumps(s))
+    scc(proj, "init", "--yes", "--extension", "no")
+    scc(proj, "init", "--yes", "--extension", "no")                          # twice: no duplicates
+    s = json.loads(p.read_text())
+    assert "Bash(scc new:*)" not in s["permissions"]["allow"] and "Bash(make:*)" in s["permissions"]["allow"]
+    assert "Bash(scc new:*)" in s["permissions"]["ask"]
+    cmds = [h["command"] for e in s["hooks"]["PreToolUse"] for h in e["hooks"]]
+    assert cmds == ["mine.sh", 'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/scc-guard.sh"']
 
 
 def test_rerun_is_unchanged(proj, scc):
@@ -133,8 +156,10 @@ def test_server_name_becomes_alias(tmp_path, scc, env):
     assert 'host = "scc"' in user.read_text()
     r = scc(p, "config", "set", "--user", "host", "scc1.bu.edu")
     assert "alias 'scc'" in r.stdout and 'host = "scc"' in user.read_text()
-    r = scc(p, "config", "set", "--user", "host", "nowhere")
-    assert "no 'Host nowhere' block" in r.stdout
+    r = scc(p, "config", "set", "--user", "host", "nowhere", check=False)
+    assert r.returncode == 2 and "no 'Host nowhere' block" in r.stderr and "host not changed" in r.stderr
+    assert 'host = "scc"' in user.read_text()                                     # refused (review U-5)
+    user.write_text(user.read_text().replace('host = "scc"', 'host = "nowhere"'))  # set by hand
     r = scc(p, "doctor", check=False)
     assert "no 'Host nowhere' block" in r.stdout
 

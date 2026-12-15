@@ -1,12 +1,13 @@
 <!-- scc-kit @@VERSION@@: written by `scc init` and replaced on upgrades; don't edit (settings: `scc config`) -->
 # SCC batch jobs: the kit's capabilities, guidelines and rules
 
-I submit all cluster jobs myself. Your job is to prepare them. Never run ssh, scp, sftp, rsync, qsub, qdel, or the `scc` commands that contact the SCC or change the job record: `scc submit`, `session`, `queue`, `fetch`, `cancel`, `watch`, `task`, `keepalive`, `cluster`, `init`, `extension`, `config set`, `config edit` (nor through `python -m scc_kit`, `uvx` or `wsl`). If a job looks obsolete, tell me its ID and I'll cancel it.
+I submit all cluster jobs myself. Your job is to prepare them. Never run ssh, scp, sftp, rsync, qsub, qdel, or the `scc` commands that contact the SCC or change the job record: `scc submit`, `session`, `queue`, `fetch`, `cancel`, `watch`, `task`, `keepalive`, `cluster`, `init`, `extension`, `config set`, `config edit` (nor through another path, `python -m scc_kit`, `uv run`, `uvx`, `wsl` or `bash -c`), and never write code that does (a spec or script that calls them). A hook (`.claude/hooks/scc-guard.sh`) blocks these commands; don't look for ways around it: suggest the command to me instead. If a job looks obsolete, tell me its ID and I'll cancel it.
 
 Current settings (`scc config` shows them all, with where each comes from): project `@@PROJECT@@`, h_rt at most @@MAX_HRT@@, -tc at most @@MAX_TC@@ with -tc × cores ≤ @@MAX_CORES@@, at most @@MAX_GPUS@@ GPUs (@@SHARED@@ at once in the shared queues), at most @@CPG@@ cores per GPU, @@BUYIN@@.
 
-## What you may run without asking
-- `scc new …` to create jobs (writes files under `jobs/`), `scc preview jobs/NAME.sh` (local, read-only check and upload preview), `scc status` (the local job record), `scc pool status|check …`, `scc config` / `scc config path`, `scc doctor`, `scc dashboard`.
+## What you may run
+- Without asking: `scc status` (the local job record), `scc pool status|check …`, `scc config` / `scc config path`, `scc doctor`, `scc dashboard`.
+- With my OK (Claude Code asks me): `scc new …` (writes files under `jobs/`; for a spec `jobs/NAME.py` it runs the spec's Python) and `scc preview jobs/NAME.sh` (local check and upload preview; previewing a spec `jobs/NAME.py` runs it and regenerates `jobs/NAME.sh`). Specs are only taken from `jobs/`.
 - Read freely: `.scc/status.txt` (the same as `scc status`; use it when the folder is open in Windows, where `scc` isn't available), `.scc/jobs.json` (per-task states and qacct results: exit status, wall time, memory), `.scc/watch.log`, `.scc/tasks.log`, `.scc/submissions.log`, `logs/`, `results/`.
 
 ## Running locally or on the SCC

@@ -1,0 +1,141 @@
+"""The Claude Code guard hook (templates/scc-guard.sh): blocks commands that reach the SCC,
+however they're spelled, and lets everything else through (review S-1)."""
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+HOOK = Path(__file__).resolve().parent.parent / "src" / "scc_kit" / "data" / "templates" / "scc-guard.sh"
+needs_bash = pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
+
+
+def guard(command, tool="Bash"):
+    payload = json.dumps({"session_id": "s", "hook_event_name": "PreToolUse", "tool_name": tool,
+                          "tool_input": {"command": command, "description": "ssh rsync scc submit"}})
+    return subprocess.run(["bash", str(HOOK)], input=payload, capture_output=True, text=True)
+
+
+BLOCKED = [
+    "ssh scc qstat",
+    "ssh -O check scc",
+    "/usr/bin/ssh scc true",
+    "scp a scc:/projectnb/x",
+    "rsync -az ./ scc:/projectnb/lab/x/",
+    "qsub jobs/x.sh",
+    "qdel 123",
+    "scc submit jobs/x.sh",
+    "scc submit jobs/x.sh --yes",
+    "~/.local/bin/scc submit jobs/x.sh",
+    "$HOME/.local/bin/scc queue",
+    "scc config --user set host x",
+    "scc config set project otherlab",
+    "scc config edit",
+    "scc cancel 123 --yes",
+    "scc fetch",
+    "scc session",
+    "scc watch --start",
+    "scc cluster",
+    "scc task submit jobs/x.sh",
+    "scc init --yes",
+    "uv run scc submit jobs/x.sh",
+    "uv run --with foo scc fetch",
+    "uvx scc-kit submit jobs/x.sh",
+    "uvx --from scc-kit scc queue",
+    "uv tool run --from scc-kit scc fetch",
+    "python3 -m scc_kit submit jobs/x.sh",
+    "python3.12 -I -m scc_kit queue",
+    "python -Im scc_kit cancel 1",
+    "python3 -m scc_kit.jobs watch",
+    "python3 -m scc_kit.jobs mark-fetched --ids 1",
+    "wsl.exe -e ssh scc",
+    "wsl.exe -d Ubuntu -e bash -lc 'scc submit jobs/x.sh --yes'",
+    "wsl -- scc queue",
+    "bash -c 'ssh scc qstat'",
+    "bash -lc \"cd /x && scc submit jobs/x.sh\"",
+    "sh -c 'true; qsub x.sh'",
+    "eval 'ssh scc'",
+    "cd x && ssh scc",
+    "true; scc fetch",
+    "ls | xargs -I{} ssh {}",
+    r"find . -name x -exec scp {} scc:/x \;",
+    "timeout 30 ssh scc true",
+    "env -i PATH=/usr/bin ssh scc",
+    "nohup scc watch &",
+    "FOO=1 scc submit x",
+    "GIT_SSH_COMMAND='ssh -i k' git push",
+    "git -c core.sshCommand='ssh -i k' fetch",
+    "echo $(ssh scc qstat)",
+    "echo \"$(scc queue)\"",
+    "x=`ssh scc hostname`",
+    "bash /home/me/.local/share/uv/tools/scc-kit/lib/python3.12/site-packages/scc_kit/data/engine/scc-submit --yes x",
+    "sudo -u me ssh scc",
+    "(cd x; rsync -a . scc:/y)",
+]
+
+ALLOWED = [
+    "scc status",
+    "scc preview jobs/x.sh",
+    "scc new jobs/x.py",
+    "scc config",
+    "scc config show",
+    "scc config path",
+    "scc doctor",
+    "scc pool status --units jobs/x.units",
+    "scc dashboard",
+    "python3 -m scc_kit.jobs status",
+    "python3 -m pytest -q tests/test_guard.py",
+    "grep -E 'ssh|rsync|qsub' src/scc_kit/*.py",
+    "grep -rn \"scc submit\" README.md",
+    "git commit -m 'fix ssh; scc submit wording'",
+    "echo 'run: scc submit jobs/x.sh'",
+    "cat ~/.ssh/config",
+    "command -v rsync",
+    "which ssh",
+    "man ssh",
+    "ls -la ~/.ssh",
+    "wsl.exe -e bash -lc 'cd /x && PYTHONPATH=src python -m pytest -q'",
+    "wsl.exe -e scc status",
+    "uv run pytest",
+    "node vscode/test/model.test.js",
+    "sed -n 's/ssh/SSH/p' notes.txt",
+    "rg 'qdel' src",
+    "bash scripts/build.sh",
+    "bash -n src/scc_kit/data/engine/scc-submit",              # a syntax check runs nothing
+    "cd \"\" ; ls src/",                                       # empty words and folders
+    "wsl.exe -e bash -lc 'cd \"$(wslpath \"$0\")\" && python -m pytest -q' \"$(pwd -W)\"",
+    "printf '%s\\n' 'a|ssh'",
+    # here-documents are data (Claude writes files and commit messages this way)
+    "python - <<'EOF'\nprint('wsl.exe -e ssh; `scc submit`')\nssh scc\nEOF",
+    "cat > notes.md <<EOF\nrun scc fetch | qsub x\nEOF\nls",
+    "git commit -q -F - <<'MSG'\nGuard: block ssh, qsub and scc submit\nMSG",
+    "git commit -m \"$(cat <<'EOF'\nssh and rsync wording\nEOF\n)\"",
+    "cat <<-EOF\n\tssh scc\n\tEOF",
+]
+
+BLOCKED += [
+    "cat > x <<'EOF'\nssh in the body is data\nEOF\nssh scc",          # but a command after it is not
+    "python - <<EOF && scc fetch\nprint(1)\nEOF",
+]
+
+
+@needs_bash
+@pytest.mark.parametrize("command", BLOCKED)
+def test_blocks(command):
+    r = guard(command)
+    assert r.returncode == 2 and "SCC kit guard" in r.stderr, (command, r.stderr)
+
+
+@needs_bash
+@pytest.mark.parametrize("command", ALLOWED)
+def test_allows(command):
+    r = guard(command)
+    assert r.returncode == 0, (command, r.stderr)
+
+
+@needs_bash
+def test_other_tools_and_bad_input_pass():
+    assert guard("ssh scc", tool="Read").returncode == 0
+    r = subprocess.run(["bash", str(HOOK)], input="not json", capture_output=True, text=True)
+    assert r.returncode == 0

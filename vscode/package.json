@@ -85,8 +85,8 @@
       ]
     },
     "keybindings": [
-      { "command": "scc.submit", "key": "ctrl+alt+s", "mac": "cmd+alt+s", "when": "scc.active && editorTextFocus" },
-      { "command": "scc.refresh", "key": "ctrl+alt+q", "mac": "cmd+alt+q", "when": "scc.active" }
+      { "command": "scc.submit", "key": "ctrl+alt+s",
+        "when": "scc.active && editorTextFocus && resourceDirname =~ /jobs$/ && resourceExtname =~ /^\\.(sh|py)$/" }
     ],
     "taskDefinitions": [
       {
@@ -125,12 +125,14 @@
         "scc.cliPath": {
           "type": "string",
           "default": "",
-          "description": "The scc command inside WSL, if it isn't on the login shell's PATH (e.g. /home/you/.local/bin/scc). Empty: scc."
+          "scope": "machine",
+          "description": "The scc command inside WSL, if it isn't on the login shell's PATH (e.g. /home/you/.local/bin/scc). Empty: scc. A user setting only: a workspace can't change which program runs."
         },
         "scc.installSource": {
           "type": "string",
-          "default": "git+https://github.com/Keenan-Wood/scc-kit",
-          "description": "Where 'SCC: Install the scc Command' gets scc-kit (uv tool install SOURCE)."
+          "default": "",
+          "scope": "machine",
+          "description": "Where 'SCC: Install the scc Command' gets scc-kit (uv tool install SOURCE). Empty: this version's release, git+https://github.com/Keenan-Wood/scc-kit@vVERSION. A user setting only."
         }
       }
     },

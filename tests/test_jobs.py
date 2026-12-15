@@ -135,3 +135,61 @@ def test_acct_records_usage_and_advice_in_status(proj, env):
     assert j["usage"]["wait"] == 3600 and j["usage"]["vmem_max"] == 2 * 1024 ** 3 and len(j["advice"]) == 2
     status = (proj / ".scc" / "status.txt").read_text()
     assert "waited 1:00:00 to start" in status and "-> The longest task took 0:30:00" in status
+
+
+@needs_linux
+def test_corrupt_record_is_never_replaced_by_an_empty_one(proj, env):
+    """Review D-2: a truncated jobs.json is not silently emptied; a good backup is restored."""
+    (proj / "jobs").mkdir(exist_ok=True)
+    (proj / "jobs" / "x.sh").write_text("#!/bin/bash -l\n# SUMMARY: s\n")
+    state = proj / ".scc" / "jobs.json"
+    reg = ["register", "--name", "x", "--script", "jobs/x.sh", "--hrt", "1:00:00", "--ntasks", "1", "--tc", "1"]
+    assert jobs_py(proj, env, *reg, "--id", "123").returncode == 0
+    broken = '{"jobs": {"123": {"id": "123", "name": "x", "state": "r"'
+    # no backup yet (one write so far): refuse, keep the file as it is
+    (proj / ".scc" / "jobs.json.bak").unlink(missing_ok=True)
+    state.write_text(broken)
+    r = jobs_py(proj, env, "update", input="")
+    assert r.returncode == 1 and "can't be read" in r.stderr and "Nothing was written" in r.stderr
+    assert state.read_text() == broken
+    r = jobs_py(proj, env, "status")
+    assert r.returncode == 1 and "can't be read" in r.stderr
+    # with a good backup: restored loudly, the broken file kept aside
+    state.write_text(json.dumps({"jobs": {}}))
+    assert jobs_py(proj, env, *reg, "--id", "124").returncode == 0     # backup: the empty record
+    assert jobs_py(proj, env, *reg, "--id", "125").returncode == 0     # backup: has 124
+    state.write_text(broken)
+    r = jobs_py(proj, env, "status")                    # read-only: reports, changes nothing
+    assert r.returncode == 1 and state.read_text() == broken
+    r = jobs_py(proj, env, *reg, "--id", "126")
+    assert r.returncode == 0 and "restored the last good copy" in r.stderr, r.stderr
+    rec = json.loads(state.read_text())["jobs"]
+    assert set(rec) == {"124", "126"}                   # 125 was only in the broken file
+    aside = list((proj / ".scc").glob("jobs.json.corrupt-*"))
+    assert len(aside) == 1 and aside[0].read_text() == broken
+    assert not list((proj / ".scc").glob("*.tmp")) and not list((proj / ".scc").glob(".*.tmp"))
+
+
+QSTAT = """job-ID  prior   name       user         state submit/start at     queue                          slots ja-task-ID
+-----------------------------------------------------------------------------------------------------------------
+9246257 0.10000 sweep      me           r     12/15/2026 10:00:00 a@scc-x01.scc.bu.edu               1
+"""
+
+
+def test_scheduler_times_are_read_in_the_scc_zone():
+    """Review D-5: the same qstat line is the same instant whatever this computer's zone is."""
+    code = ("import json; from scc_kit import jobs; "
+            "print(json.dumps([jobs.parse_qstat(open(0).read())['9246257']['start'], "
+            "jobs.parse_date('Tue Dec 15 10:00:00 2026')]))")
+    seen = set()
+    for tz in ("America/New_York", "UTC", "Europe/Berlin", "Asia/Tokyo"):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("SCC_")}
+        r = subprocess.run([sys.executable, "-c", code], input=QSTAT, capture_output=True, text=True,
+                           env={**env, "TZ": tz}, check=True)
+        start, end = json.loads(r.stdout)
+        seen.add((start, end))
+    assert seen == {(1797346800.0, 1797346800.0)}           # 2026-12-15 15:00 UTC = 10:00 in Boston
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SCC_")}
+    r = subprocess.run([sys.executable, "-c", code], input=QSTAT, capture_output=True, text=True,
+                       env={**env, "TZ": "UTC", "SCC_TZ": "UTC"}, check=True)
+    assert json.loads(r.stdout)[0] == 1797328800.0          # the setting is honoured
