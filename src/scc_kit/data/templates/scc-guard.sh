@@ -64,7 +64,7 @@ check_words() { # DEPTH WORD... : one simple command
     esac
     if [[ $t =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then (( i++ )); continue; fi    # VAR=value
     case $base in
-      sudo|doas|env|nohup|nice|time|exec|stdbuf|timeout|watch|caffeinate|unbuffer|then|do|else|elif|if|while|until|'!'|setsid|ionice|chrt|taskset)
+      sudo|doas|env|nohup|nice|time|exec|stdbuf|timeout|watch|caffeinate|unbuffer|then|do|else|elif|if|while|until|'!'|'{'|'}'|setsid|ionice|chrt|taskset)
         (( i++ ))
         while (( i < n )); do
           t=${w[i]}
@@ -140,7 +140,7 @@ check_words() { # DEPTH WORD... : one simple command
           (( i++ ))
         done
         continue;;
-      python|python3|python3.*|python.exe|python3.exe|py|py.exe|pypy|pypy3)
+      python|python3|python3.*|python.exe|py|py.exe|pypy|pypy3)    # python3.* covers python3.exe
         (( i++ ))
         while (( i < n )) && [[ ${w[i]} == -* ]]; do
           t=${w[i]}
@@ -222,7 +222,7 @@ parse() { # DEPTH LINE : split a shell command line into simple commands, honour
       '\') (( i++ )); word+=${s:i:1}; have=1;;
       ' '|$'\t'|$'\r')
         if (( have )); then words+=("$word"); word=""; have=0; fi;;
-      ';'|'&'|'|'|$'\n'|'('|')'|'`'|'{'|'}'|'<'|'>')
+      ';'|'&'|'|'|$'\n'|'('|')'|'`'|'<'|'>')     # ({ } group commands only as words: below)
         if (( have )); then words+=("$word"); word=""; have=0; fi
         (( ${#words[@]} )) && check_words "$depth" "${words[@]}"
         words=();;
@@ -239,10 +239,36 @@ parse() { # DEPTH LINE : split a shell command line into simple commands, honour
   (( ${#words[@]} )) && check_words "$depth" "${words[@]}"
   local sub
   for sub in "${subs[@]}"; do
-    sub=${sub#\$(}; sub=${sub#\`}
-    parse "$(( depth + 1 ))" "$sub"
+    parse "$(( depth + 1 ))" "$(sub_body "$sub")"
   done
   return 0
+}
+
+sub_body() { # '$(cmd ...) rest' or '`cmd` rest' -> cmd ... (up to the matching close, quote-aware)
+  local s=$1 n=${#1} i c q="" level=1 out=""
+  if [[ ${s:0:1} == '`' ]]; then
+    for (( i = 1; i < n; i++ )); do
+      c=${s:i:1}
+      [[ $c == '\' ]] && { out+=${s:i:2}; (( i++ )); continue; }
+      [[ $c == '`' ]] && break
+      out+=$c
+    done
+    printf '%s' "$out"; return
+  fi
+  for (( i = 2; i < n; i++ )); do                       # after '$('
+    c=${s:i:1}
+    if [[ -n $q ]]; then
+      [[ $c == "$q" ]] && q=""
+    else
+      case $c in
+        "'"|'"') q=$c;;
+        '(') (( level++ ));;
+        ')') (( level-- )); (( level == 0 )) && break;;
+      esac
+    fi
+    out+=$c
+  done
+  printf '%s' "$out"
 }
 
 json_command() { # the "command" string of the hook's JSON input, unescaped

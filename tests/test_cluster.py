@@ -117,9 +117,12 @@ def test_remote_script_runs_with_stand_in_tools(tmp_path):
     script = subprocess.run([sys.executable, "-m", "scc_kit.cluster", "remote-script"], capture_output=True,
                             text=True, check=True).stdout
     env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "USER": "me", "BASH_ENV": ""}
-    r = subprocess.run(["bash", "-c", f'export PATH="{bin_}:$PATH"; python3 - lab'], input=script, env=env,
+    # a login profile that prints to stdout (R-2): its lines come before and after the snapshot
+    r = subprocess.run(["bash", "-c", f'echo "Welcome {{user}}! {{\\"motd\\": 1}}"; export PATH="{bin_}:$PATH"; '
+                        f'python3 - lab; echo "module python3 loaded"'], input=script, env=env,
                        capture_output=True, text=True)
-    snap = json.loads(r.stdout)
+    assert "Welcome" in r.stdout
+    snap = cluster.machine_json(r.stdout)
     assert snap["errors"] == [] and cluster.my_limits(cluster.clean(snap))["shared_gpus"] == 2, r.stderr
 
 

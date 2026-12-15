@@ -13,7 +13,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 import zipfile
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
@@ -83,22 +82,21 @@ def build(src: Path, out: Path, version: str) -> Path:
 
 
 def vsix_file() -> Path | None:
-    """The .vsix of this version: packaged, or built from a source checkout (temp file)."""
+    """The .vsix of this version: packaged, or built from a source checkout into the user's
+    cache (one file per version, rebuilt each time, instead of a new temp folder per call)."""
     if PACKAGED.is_file():
         return PACKAGED
     if (SOURCE / "package.json").is_file():
         from . import __version__
-        return build(SOURCE, Path(tempfile.mkdtemp(prefix="scc-jobs-")) / f"scc-status-{__version__}.vsix",
-                     __version__)
+        cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "scc-kit"
+        return build(SOURCE, cache / f"scc-status-{__version__}.vsix", __version__)
     return None
 
 
 # ---------------------------------------------------------------- VS Code CLI
 def in_wsl() -> bool:
-    try:
-        return "microsoft" in Path("/proc/sys/kernel/osrelease").read_text().lower()
-    except OSError:
-        return False
+    from ._common import in_wsl as common  # (imported here: hatch_build.py loads build() alone)
+    return common()
 
 
 def code_cmd() -> list[str] | None:

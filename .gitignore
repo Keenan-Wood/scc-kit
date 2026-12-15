@@ -11,3 +11,5 @@ src/scc_kit/data/scc-jobs.vsix
 # the old scc-vscode-kit layout, kept locally for reference (safe to delete)
 legacy/
 .scc/
+node_modules/
+.vscode-test/

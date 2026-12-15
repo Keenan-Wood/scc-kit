@@ -201,8 +201,8 @@ def test_wizard_scripted(proj, scc):
 
 def _wizard(proj, answers):
     """Drive jobgen.wizard with scripted answers, then generate as `scc new` would."""
-    import io
     import contextlib
+    import io
     import os
     feed = iter(answers.split("\n"))
     out = io.StringIO()
@@ -310,6 +310,7 @@ echo hi
     ("#$ -l h_rt=01:00:00\n#$ -pe omp 30", False, "1 to 28, 32 or 36"),
     ("#$ -l h_rt=01:00:00\n#$ -pe omp 36", True, "checks passed"),
     ("#$ -l h_rt=50:00:00\n#$ -l gpus=1\n#$ -l gpu_c=7.0", False, "48:00:00"),
+    ("#$ -l h_rt=50:00:00\n#$ -l buyin\n#$ -l gpus=1\n#$ -l gpu_c=7.0", True, "buy-in GPUs to allow longer"),
     ("#$ -l h_rt=01:00:00\n# SCC-INCLUDE: conf/.env", False, "credentials"),
     # h_rt forms SGE accepts, or doesn't: never a silent pass (review E-6)
     ("#$ -l h_rt=100::0", True, "over 12:00:00"),            # 100 h: SGE reads empty fields as 0
@@ -386,3 +387,77 @@ def test_only_specs_in_jobs_are_run(proj, scc):
         r = scc(proj, *args, check=False)
         assert r.returncode != 0 and "jobs/NAME.py" in r.stdout + r.stderr, args
     assert not (proj / "ran.txt").exists()
+
+
+ARRAY = """#!/bin/bash -l
+#$ -P lab
+#$ -N arr
+#$ -cwd
+#$ -l h_rt=01:00:00
+#$ -t {t}
+#$ -tc 2
+TASKS=jobs/arr.tasks
+CHUNK=5
+echo hi
+"""
+
+
+@needs_linux
+@pytest.mark.parametrize("t,ok,text", [
+    ("1-2", False, "runs only 10: use -t 1-3"),            # 12 commands, CHUNK=5: lines 11-12 never ran
+    ("1-3", True, "checks passed"),
+    ("1-10", True, "the other tasks run nothing"),
+])
+def test_array_covers_every_command(proj, scc, t, ok, text):
+    (proj / "jobs").mkdir(exist_ok=True)
+    (proj / "jobs" / "arr.tasks").write_text("".join(f"echo {i}\n" for i in range(12)))
+    (proj / "jobs" / "arr.sh").write_text(ARRAY.format(t=t))
+    r = scc(proj, "preview", "jobs/arr.sh", check=False)
+    assert (r.returncode == 0) == ok and text in r.stdout + r.stderr, r.stdout + r.stderr
+
+
+@needs_linux
+def test_tasks_file_must_be_uploaded(proj, scc):
+    (proj / "jobs").mkdir(exist_ok=True)
+    (proj / "jobs" / "arr.tasks").write_text("".join(f"echo {i}\n" for i in range(10)))
+    (proj / "jobs" / "arr.sh").write_text(ARRAY.format(t="1-2"))
+    (proj / ".sccignore").write_text((proj / ".sccignore").read_text() + "\n*.tasks\n")
+    r = scc(proj, "preview", "jobs/arr.sh", check=False)
+    assert r.returncode != 0 and "jobs/arr.tasks isn't uploaded" in r.stdout, r.stdout
+    (proj / "jobs" / "arr.sh").write_text(ARRAY.format(t="1-2").replace("echo hi", "# SCC-INCLUDE: jobs/arr.tasks\necho hi"))
+    r = scc(proj, "preview", "jobs/arr.sh", check=False)
+    assert "isn't uploaded" not in r.stdout, r.stdout
+
+
+@pytest.mark.parametrize("before,max_minutes,after", [
+    ('Job("s", minutes=5, max_minutes=60, cores=2)', None, 'Job("s", minutes=12, cores=2)'),
+    ('Job("s", max_minutes=60, minutes=5)', None, 'Job("s", minutes=12)'),
+    ('Job("s", minutes=5, max_minutes=60)', 40, 'Job("s", minutes=12, max_minutes=40)'),
+    ('Job("s", minutes=5)', 40, 'Job("s", minutes=12, max_minutes=40)'),
+])
+def test_from_pilot_rewrites_max_minutes(tmp_path, before, max_minutes, after):
+    """D-10: the measured max_minutes replaces the old one, or removes it when calls were even."""
+    spec = tmp_path / "s.py"
+    spec.write_text(f"from scc_kit import Job\njob = {before}\n")
+    j = job(minutes=12)
+    j.max_minutes = max_minutes
+    assert jobgen.update_spec_minutes(spec, j)
+    assert f"job = {after}\n" in spec.read_text()
+
+
+@needs_linux
+def test_doctor_lists_the_scc_rules_with_sources(proj, scc):
+    out = scc(proj, "doctor", check=False).stdout
+    assert f"checked {config.SCC_RULES_CHECKED}" in out
+    assert "720:00:00" in out and "https://www.bu.edu/tech/support/research/system-usage/running-jobs/process-reaper/" in out
+
+
+def test_ranges_and_default_names():
+    """U-6: 0..9 includes both ends; 0:10 is also 0 to 9; command jobs are named after their script."""
+    assert jobgen.parse_values("0..9") == range(0, 10) == jobgen.parse_values("0:10")
+    assert list(jobgen.parse_values("-2..2")) == [-2, -1, 0, 1, 2]
+    assert jobgen.name_hint("map", "src/model.py:run_case") == "run_case"
+    assert jobgen.name_hint("command", "python scripts/fit.py --seed {seed}") == "fit"
+    assert jobgen.name_hint("run", "bash run_all.sh") == "run_all"
+    assert jobgen.name_hint("run", "Rscript --vanilla analyse.R") == "analyse"
+    assert jobgen.name_hint("run", "./simulate --n 3") == "simulate"

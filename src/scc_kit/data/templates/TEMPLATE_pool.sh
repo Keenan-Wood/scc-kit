@@ -56,16 +56,32 @@ fi
 
 # Use no more than the NSLOTS cores requested. Some frameworks size their thread pools from
 # the cores a process may run on and ignore OMP_NUM_THREADS (JAX/XLA; some PyTorch ops), so
-# the worker and its units are pinned to NSLOTS cores, at different offsets for tasks that
-# share a node.
+# the worker and its units are pinned to NSLOTS cores: the ones the scheduler gave the job, or
+# the idlest NSLOTS of the node.
 NSLOTS=${NSLOTS:-1}
 export NSLOTS OMP_NUM_THREADS=$NSLOTS MPLBACKEND=Agg
 CORES=$(python3 -c '
-import os
+import os, time
 a = sorted(os.sched_getaffinity(0))
 n = int(os.environ["NSLOTS"])
-o = (int(os.environ.get("SGE_TASK_ID", "1")) - 1) * n % len(a) if len(a) > n else 0
-print(",".join(map(str, (a + a)[o : o + min(n, len(a))])))
+if len(a) > n:
+    # not confined to its own cores by the scheduler: take the n idlest (over 0.5 s), task
+    # number breaking ties, rather than fixed offsets other jobs on the node would share
+    def idle():
+        d = {}
+        with open("/proc/stat") as f:
+            for line in f:
+                if line.startswith("cpu") and line[3].isdigit():
+                    x = line.split()
+                    d[int(x[0][3:])] = int(x[4]) + int(x[5])
+        return d
+    try:
+        s = idle(); time.sleep(0.5); e = idle()
+    except OSError:
+        s = e = {}
+    o = (int(os.environ.get("SGE_TASK_ID", "1")) - 1) * n % len(a)
+    a = sorted(sorted(a, key=lambda c: (-(e.get(c, 0) - s.get(c, 0)), (c - o) % len(a)))[:n])
+print(",".join(map(str, a)))
 ')
 [[ -n $CORES ]] || { echo "could not choose cores"; exit 1; }
 echo "worker $SGE_TASK_ID ($DEVICE) on $HOSTNAME: cores $CORES of $(nproc --all), CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-}, $(date)"

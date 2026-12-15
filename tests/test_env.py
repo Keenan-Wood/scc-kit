@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -68,6 +69,27 @@ def test_wheel_tags():
     assert not fits("x-1-cp312-cp312-win_amd64.whl")
 
 
+def test_wheel_python_tags():
+    fits = envplan.wheel_fits_python
+    assert fits("six-1.17.0-py2.py3-none-any.whl", (3, 10))
+    assert fits("x-1-cp312-cp312-manylinux_2_28_x86_64.whl", (3, 12))
+    assert not fits("x-1-cp312-cp312-manylinux_2_28_x86_64.whl", (3, 10))
+    assert fits("x-1-cp38-abi3-manylinux_2_28_x86_64.whl", (3, 12))       # stable ABI: 3.8 and later
+    assert not fits("x-1-cp313-abi3-manylinux_2_28_x86_64.whl", (3, 12))
+    assert not fits("x-1-cp313-cp313t-manylinux_2_28_x86_64.whl", (3, 13))  # free-threaded build
+    assert fits("x-1-cp312-cp312-manylinux_2_28_x86_64.whl", None)        # Python not pinned
+
+
+def test_plan_follows_the_pinned_python(tmp_path):
+    """R-7: numpy has only cp312 wheels; a project pinned to 3.10 would compile it."""
+    (tmp_path / "uv.lock").write_text(WHEEL_ONLY)
+    (tmp_path / ".python-version").write_text("3.12\n")
+    assert envplan.plan(tmp_path)[0] == "login"
+    (tmp_path / ".python-version").write_text("3.10.14\n")
+    kind, summary = envplan.plan(tmp_path)
+    assert kind == "job" and "numpy" in summary
+
+
 def test_plan_wheels_only_ignores_dev_groups(tmp_path):
     (tmp_path / "uv.lock").write_text(WHEEL_ONLY)
     kind, summary = envplan.plan(tmp_path)
@@ -96,7 +118,12 @@ STUB = """#!/bin/bash
 echo "$(basename "$0") $*" >> "$STUB_LOG"
 case $(basename "$0") in
   qsub) echo "${STUB_QSUB_ID:-4242}";;
-  qstat) exit "${STUB_QSTAT_RC:-1}";;
+  qstat)
+    rc=${STUB_QSTAT_RC:-1}
+    if (( rc == 0 )); then printf '%b' "${STUB_QSTAT_OUT:-}"
+    elif (( rc == 1 )); then echo "Following jobs do not exist: ${!#}" >&2
+    else echo "error: commlib error: got read error" >&2; fi
+    exit "$rc";;
 esac
 exit 0
 """
@@ -111,7 +138,7 @@ def envproj(tmp_path):
                                       "dependencies = []\n")
     stubs = tmp_path / "stubs"
     stubs.mkdir()
-    for tool in ("qsub", "qstat", "qdel", "curl"):
+    for tool in ("qsub", "qstat", "qdel", "qalter", "curl"):
         (stubs / tool).write_text(STUB)
         (stubs / tool).chmod(0o755)
     home = tmp_path / "home"
@@ -119,7 +146,7 @@ def envproj(tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("UV_", "VIRTUAL_ENV", "SCC_"))}
     env.update(PATH=f"{stubs}:{Path(UV).parent}:/usr/bin:/bin", HOME=str(home), STUB_LOG=str(tmp_path / "calls"),
                SCC_ENV_PYTHON_PREFERENCE="only-system", PROJECT="lab", ENV_CORES="4", ENV_HRT="2:00:00",
-               ENV_MODULES="python3 gcc/13.2.0")
+               ENV_MODULES="python3 gcc/13.2.0", SCC_ENV_RETRY_S="0")
     subprocess.run([UV, "lock", "-q"], cwd=p, env=env, check=True)
     return p, env
 
@@ -193,9 +220,51 @@ def test_failed_build_holds_then_retries(envproj):
     assert (p / ".envs" / f".failed-{key}").read_text().strip() == "4242"
     # the next submit (with that same lockfile again) removes the failed build job and starts another
     (p / "uv.lock").write_text((p / "uv.lock").read_text()[:-1])
-    r, last = run_env(p, env, ENV_PLAN="job", STUB_QSUB_ID="4343")
-    assert "qdel 4242" in calls(p) and last.split()[:3] == ["HOLD", "4343", "new"], r.stderr
+    # jobs 5001 and 5002 wait for the failed build: they move to the new one before it's deleted (E-17)
+    r, last = run_env(p, env, ENV_PLAN="job", STUB_QSUB_ID="4343", STUB_QSTAT_RC="0",
+                      STUB_QSTAT_OUT="job_number: 4242\\njid_successor_list: 5001,5002\\n")
+    c = calls(p)
+    assert last.split()[:3] == ["HOLD", "4343", "new"], r.stderr
+    assert c.index("qalter -hold_jid 4343 5001,5002") < c.index("qdel 4242"), c
+    assert "now wait for build job 4343" in r.stderr
     assert not (p / ".envs" / f".failed-{key}").exists()
+
+
+@needs_linux
+@needs_uv
+def test_a_build_is_dead_only_when_the_scheduler_says_so(envproj):
+    """E-16: a qstat that fails (scheduler busy) doesn't make a live build look finished."""
+    p, env = envproj
+    _, last = run_env(p, env, ENV_PLAN="job")
+    env_dir = Path(last.split()[3])
+    (env_dir / "partial").mkdir(parents=True, exist_ok=True)            # the build is writing here
+    r, last = run_env(p, env, ENV_PLAN="job", STUB_QSTAT_RC="2", STUB_QSUB_ID="4343")
+    assert last.split()[:3] == ["HOLD", "4242", "old"], r.stderr
+    assert (env_dir / "partial").is_dir() and "couldn't ask the scheduler" in r.stderr
+    r, last = run_env(p, env, ENV_PLAN="job", STUB_QSTAT_RC="1", STUB_QSUB_ID="4343")   # really gone
+    assert last.split()[:3] == ["HOLD", "4343", "new"], r.stderr
+
+
+@needs_linux
+@needs_uv
+def test_prune_respects_use_and_run_times(envproj):
+    """E-8: an env used by a submit is fresh; none is pruned sooner than MAX_HRT + a week; 0 = never."""
+    p, env = envproj
+    envs = p / ".envs"
+    old = time.time() - 30 * 86400
+    for k in ("cccccccccccc", "dddddddddddd"):
+        (envs / k).mkdir(parents=True)
+        (envs / k / ".complete").touch()
+        os.utime(envs / k / ".complete", (old, old))
+    r, last = run_env(p, env, ENV_PRUNE_DAYS="0")                        # never
+    assert (envs / "cccccccccccc").is_dir(), r.stderr
+    here = Path(last.split()[1])
+    assert (here / ".last_used").is_file()                              # this submit counts as use
+    r, _ = run_env(p, env, ENV_PRUNE_DAYS="1", MAX_HRT="720:00:00")     # 30 days + a week: kept
+    assert (envs / "cccccccccccc").is_dir(), r.stderr
+    r, _ = run_env(p, env, ENV_PRUNE_DAYS="1", MAX_HRT="12:00:00")      # 12 h + a week: pruned
+    assert not (envs / "cccccccccccc").exists() and "unused for 7 days" in r.stderr, r.stderr
+    assert here.is_dir()
 
 
 @needs_linux

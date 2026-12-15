@@ -307,5 +307,18 @@ test('only a newer CLI prompts an extension update (no downgrades)', () => {
   assert.ok(!model.newerVersion('1.0.0', '1.0.1') && !model.newerVersion('1.0.0', '1.0.0'));
 });
 
+test('a finished, unfetched job still needs the watcher (review X-M1)', () => {
+  const done = job('7', { state: 'finished', finished_at: NOW - 60, fetched_at: null, tasks_running: 0, tasks_queued: 0 });
+  const off = summarize(rec(done), { heartbeat: null });
+  assert.ok(off.needsWatcher && model.shouldStartWatcher(off, null, true));
+  assert.match(ui.statusBar(off).text, /not fetched/);
+  const on = summarize(rec(done));
+  assert.match(ui.statusBar(on).text, /done · fetching/);
+  const fetched = summarize(rec({ ...done, fetched_at: NOW - 30 }), { heartbeat: null });
+  assert.ok(!fetched.needsWatcher && !model.shouldStartWatcher(fetched, null, true));
+  const acct = summarize(rec({ ...done, fetched_at: NOW - 30, acct_pending: true }), { heartbeat: null });
+  assert.ok(acct.needsWatcher && acct.pollReason === 'acct');
+});
+
 console.log(failures ? `${failures} failed` : 'all passed');
 process.exitCode = failures ? 1 : 0;

@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from . import config, jobgen
+from ._common import JOB_NAME
 
 DATA = Path(__file__).resolve().parent / "data"
 EXAMPLES = {
@@ -38,7 +39,8 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
     what.add_argument("--command", metavar="TEMPLATE", help="a shell command with {param} fields")
     what.add_argument("--run", metavar="COMMAND", help="one shell command (a single job)")
     what.add_argument("--grid", action="append", default=[], metavar="NAME=VALUES",
-                      help="parameter values: a,b,c or a range start:stop[:step]; repeat for more")
+                      help="parameter values: a,b,c, a range first..last (0..9), or start:stop[:step] "
+                           "as in Python (0:10 is also 0 to 9); repeat for more")
     what.add_argument("--zip", action="store_true", help="pair the --grid lists instead of combining them")
     s = p.add_argument_group("settings (otherwise from `scc config`, table job)")
     s.add_argument("--minutes", type=float, help="typical minutes per call")
@@ -104,7 +106,7 @@ def run(a: argparse.Namespace) -> int:
 
 def spec_from_flags(root: Path, a: argparse.Namespace) -> tuple[Path, str]:
     name = a.target
-    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", name):
+    if not JOB_NAME.fullmatch(name):
         raise jobgen.SpecError(f"job name {name!r}: a letter first, then letters, digits, '_', '-' or '.'")
     path = root / "jobs" / f"{name}.py"
     if path.exists() and not a.force:
@@ -224,7 +226,7 @@ def _write_new(root: Path, rel: str, text: str, force: bool) -> None:
 
 
 def copy_template(root: Path, cfg, name: str, kind: str, force: bool) -> int:
-    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", name):
+    if not JOB_NAME.fullmatch(name):
         raise jobgen.SpecError(f"job name {name!r}: a letter first, then letters, digits, '_', '-' or '.'")
     src = {"array": "TEMPLATE.sh", "single": "TEMPLATE_single.sh", "pool": "TEMPLATE_pool.sh"}[kind]
     text = _fill((DATA / "templates" / src).read_text(encoding="utf-8"), root, cfg, name)

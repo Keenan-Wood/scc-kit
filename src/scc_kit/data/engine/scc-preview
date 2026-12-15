@@ -5,7 +5,7 @@
 set -euo pipefail
 : "${SCC_ROOT:?run this through the scc command: scc preview JOB}" "${SCC_ENGINE:?}" "${SCC_PY:?}"
 cd "$SCC_ROOT"
-# shellcheck source=/dev/null
+# shellcheck source=scc-lib.sh source-path=SCRIPTDIR
 source "$SCC_ENGINE/scc-lib.sh"
 
 prepare_job "${1:-}"

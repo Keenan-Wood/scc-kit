@@ -103,6 +103,12 @@ ALLOWED = [
     "rg 'qdel' src",
     "bash scripts/build.sh",
     "bash -n src/scc_kit/data/engine/scc-submit",              # a syntax check runs nothing
+    # a $(...) inside double quotes ends at its own ')'; what follows is an argument
+    "sed -n \"$(grep -n 'ntasks=1' src/scc_kit/data/engine/scc-lib.sh | cut -d: -f1),+75p\" src/scc_kit/data/engine/scc-lib.sh",
+    "echo \"$(date) `hostname`\" ssh-notes.txt",
+    # brace expansion is part of a word, not a command group
+    "shellcheck -x src/scc_kit/data/engine/scc-{submit,preview,task,env} src/scc_kit/data/engine/scc-lib.sh",
+    "{ echo a; echo b; } > out.txt",
     "cd \"\" ; ls src/",                                       # empty words and folders
     "wsl.exe -e bash -lc 'cd \"$(wslpath \"$0\")\" && python -m pytest -q' \"$(pwd -W)\"",
     "printf '%s\\n' 'a|ssh'",
@@ -117,6 +123,10 @@ ALLOWED = [
 BLOCKED += [
     "cat > x <<'EOF'\nssh in the body is data\nEOF\nssh scc",          # but a command after it is not
     "python - <<EOF && scc fetch\nprint(1)\nEOF",
+    "echo \"$(cat x; ssh scc qstat) done\"",                    # inside the substitution: still checked
+    "echo \"a $(echo \"$(scc queue)\")\"",
+    "{ echo a; ssh scc qstat; }",                                # a command group is still checked
+    "true && { scc fetch; }",
 ]
 
 

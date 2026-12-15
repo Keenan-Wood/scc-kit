@@ -5,7 +5,7 @@ The kit runs inside WSL, because it needs `ssh`, `rsync` and one shared SSH sess
 ```bash
 sudo apt install openssh-client rsync          # once, if missing
 curl -LsSf https://astral.sh/uv/install.sh | sh # uv, once
-uv tool install git+https://github.com/Keenan-Wood/scc-kit@v1.0.1
+uv tool install git+https://github.com/Keenan-Wood/scc-kit@v1.1.0
 scc extension install                           # this extension, matching the command
 ```
 

@@ -21,6 +21,9 @@ import subprocess
 import sys
 import time
 
+MARK = "@@SCC-JSON@@"
+MARK_END = "@@END-SCC-JSON@@"
+
 FILTERS = ("users", "projects", "pes", "queues", "hosts")    # SGE resource quota filters
 # Used when no 'shared_gpu' quota rule names the shared GPU queues.
 SHARED_GPU_QUEUES = ["a40", "a100", "h200", "k40", "l40s", "p100", "rp6k", "v100"]
@@ -138,8 +141,12 @@ def main(argv):
     rules = parse_rqs(rqs, user, project) if rqs else []
     gpus = parse_qgpus(run("qgpus -v"), shared_gpu_queues(rules))
     errors = [m for m, ok in (("qconf -srqs gave nothing", bool(rqs)), ("qgpus -v gave nothing", bool(gpus))) if not ok]
+    # between marker lines: a login profile that prints anything (echo, module banners) can't
+    # be mistaken for the snapshot
+    print(MARK)
     print(json.dumps({"at": time.time(), "rules": rules, "gpus": gpus,
                       "shared_gpu_queues": shared_gpu_queues(rules), "errors": errors}))
+    print(MARK_END)
     return 0
 
 

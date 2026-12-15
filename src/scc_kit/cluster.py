@@ -68,8 +68,18 @@ def clean(raw: dict) -> dict:
             "errors": [str(e)[:120] for e in raw.get("errors") or []]}
 
 
+def machine_json(text: str):
+    """The JSON scc_info.py printed between its marker lines; whatever a login profile printed
+    around it is ignored. Without markers (older scc_info): the last line starting with '{'."""
+    if "@@SCC-JSON@@" in text:
+        body = text.split("@@SCC-JSON@@", 1)[1].split("@@END-SCC-JSON@@", 1)[0]
+        return json.loads(body)
+    lines = [ln for ln in text.splitlines() if ln.lstrip().startswith("{")]
+    return json.loads(lines[-1] if lines else text)
+
+
 def save(text: str) -> dict:
-    snap = clean(json.loads(text))
+    snap = clean(machine_json(text))
     atomic_write(cache_path(), json.dumps(snap, indent=1))
     return snap
 

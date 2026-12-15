@@ -94,17 +94,17 @@ def test_submit_sends_quoted_safe_commands(stubbed):
     assert "couldn't read the job ID" in r.stdout + r.stderr, r.stdout + r.stderr
     lines = log.read_text().splitlines()
     rd = "/projectnb/lab/me/proj"
-    mkdir = next(l for l in lines if "mkdir -p" in l and "qsub" not in l)
+    mkdir = next(ln for ln in lines if "mkdir -p" in ln and "qsub" not in ln)
     assert mkdir.endswith(f"mkdir -p {rd} {rd}/.scc-kit/{__version__} {rd}/results {rd}/logs")   # E-9
-    qsub = next(l for l in lines if "qsub" in l)
+    qsub = next(ln for ln in lines if "qsub" in ln)
     remote = qsub.split(" scc ", 1)[1]                  # the command the login node's shell runs
     words = shlex.split(remote)                         # what that shell makes of it
     assert words[words.index("qsub"):] == [
         "qsub", "-v", f"SCC_KIT={rd}/.scc-kit/{__version__},SCC_RESUME_EXIT=3,SCC_MAX_HRT=12:00:00",
         "jobs/hand.sh"]
-    uploads = [l for l in lines if l.startswith("rsync") and l.rstrip().endswith((f"scc:{rd}/",
+    uploads = [ln for ln in lines if ln.startswith("rsync") and ln.rstrip().endswith((f"scc:{rd}/",
                                                                                   f"scc:{rd}/.scc-kit/{__version__}/"))]
-    assert len(uploads) == 2 and all(" -azs " in l and "--chmod=Dgo-w,Fgo-w" in l for l in uploads)   # S-3, E-7
+    assert len(uploads) == 2 and all(" -azs " in ln and "--chmod=Dgo-w,Fgo-w" in ln for ln in uploads)   # S-3, E-7
 
 
 @needs_linux
@@ -134,7 +134,7 @@ def test_fetch_skips_a_folder_not_on_the_scc_yet(stubbed):
     assert r.returncode == 0 and "no results/ on the SCC yet" in r.stdout, r.stdout + r.stderr
     r = scc_run({**e, "STUB_MISSING": ""}, proj, "fetch")
     assert r.returncode == 0
-    assert all(" -azs " in l for l in log.read_text().splitlines() if l.startswith("rsync"))
+    assert all(" -azs " in ln for ln in log.read_text().splitlines() if ln.startswith("rsync"))
 
 
 @pytest.mark.parametrize("key,value,ok", [
@@ -200,3 +200,20 @@ def test_upload_set_secrets_nested_results_and_permissions(stubbed, tmp_path):
     (proj / "jobs" / "inc.sh").write_text(HAND.replace("echo hi", "# SCC-INCLUDE: .ENV\necho hi"))
     r = scc_run(e, proj, "preview", "jobs/inc.sh")
     assert r.returncode != 0 and "looks like credentials" in r.stdout, r.stdout
+
+
+@needs_linux
+def test_a_confirmation_covers_only_what_was_checked(stubbed):
+    """E-26: a script edited after its check (picker open) is refused; unchanged, it goes."""
+    proj, e, log = stubbed
+    r = scc_run(e, proj, "submit", "jobs/hand.sh", "--precheck")
+    assert r.returncode == 0 and json.loads((proj / ".scc" / "submit-check.json").read_text())["digest"]
+    (proj / "jobs" / "hand.sh").write_text(HAND.replace("echo hi", "echo changed"))
+    r = scc_run(e, proj, "submit", "jobs/hand.sh", "--yes")
+    assert r.returncode != 0 and "changed after it was checked" in r.stderr, r.stdout + r.stderr
+    assert not log.exists() or "qsub" not in log.read_text()
+    scc_run(e, proj, "submit", "jobs/hand.sh", "--precheck")
+    r = scc_run(e, proj, "submit", "jobs/hand.sh", "--yes")
+    assert "qsub" in log.read_text(), r.stdout + r.stderr
+    assert not (proj / ".scc" / "submit-check.json").exists()             # used once
+    assert "awk \"NR > 2 { print \\$1 }\" | sort -u" in log.read_text()   # E-25: jobs, not task lines

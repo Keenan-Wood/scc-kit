@@ -193,3 +193,47 @@ def test_scheduler_times_are_read_in_the_scc_zone():
     r = subprocess.run([sys.executable, "-c", code], input=QSTAT, capture_output=True, text=True,
                        env={**env, "TZ": "UTC", "SCC_TZ": "UTC"}, check=True)
     assert json.loads(r.stdout)[0] == 1797328800.0          # the setting is honoured
+
+
+@needs_linux
+def test_missing_accounting_is_asked_again(proj, env):
+    """D-8: qacct can lag behind qstat; the record is asked for again before giving up."""
+    (proj / "jobs").mkdir(exist_ok=True)
+    (proj / "jobs" / "x.sh").write_text("#!/bin/bash -l\n# SUMMARY: s\n")
+    jobs_py(proj, env, "register", "--id", "123", "--name", "x", "--script", "jobs/x.sh", "--hrt", "1:00:00",
+            "--ntasks", "1", "--tc", "1")
+    assert jobs_py(proj, env, "update", input="").stdout.strip() == "123"
+    missing = "### 123\nerror: job id 123 not found\n"
+    r = jobs_py(proj, env, "acct", input=missing)
+    assert "asked again at the next check" in r.stdout
+    jobs_py(proj, env, "mark-fetched", "--ids", "123")
+    assert jobs_py(proj, env, "update", input="").stdout.strip() == "123"      # still asked for
+    from scc_kit import jobs as jobs_mod
+    st = json.loads((proj / ".scc" / "jobs.json").read_text())
+    assert jobs_mod.next_poll(st, time.time())[1] == "acct"                   # the watcher stays on
+    jobs_py(proj, env, "acct", input=missing)
+    r = jobs_py(proj, env, "acct", input=missing)                             # third time: given up
+    assert "no accounting record (" in r.stdout
+    assert jobs_py(proj, env, "update", input="").stdout.strip() == ""
+    rec = json.loads((proj / ".scc" / "jobs.json").read_text())["jobs"]["123"]
+    assert rec["acct_error"] and "acct_pending" not in rec
+
+
+@needs_linux
+def test_old_jobs_are_archived(proj, env):
+    """R-4: finished, fetched jobs older than 30 days leave the record for jobs-archive.jsonl."""
+    (proj / "jobs").mkdir(exist_ok=True)
+    (proj / "jobs" / "x.sh").write_text("#!/bin/bash -l\n# SUMMARY: s\n")
+    for jid in ("1", "2"):
+        jobs_py(proj, env, "register", "--id", jid, "--name", "x", "--script", "jobs/x.sh", "--hrt", "1:00:00",
+                "--ntasks", "1", "--tc", "1")
+    jobs_py(proj, env, "update", input="")
+    jobs_py(proj, env, "mark-fetched", "--ids", "1", "2")
+    state = proj / ".scc" / "jobs.json"
+    st = json.loads(state.read_text())
+    st["jobs"]["1"]["finished_at"] = time.time() - 40 * 86400
+    state.write_text(json.dumps(st))
+    jobs_py(proj, env, "update", input="")
+    assert set(json.loads(state.read_text())["jobs"]) == {"2"}
+    archived = [json.loads(ln) for ln in (proj / ".scc" / "jobs-archive.jsonl").read_text().splitlines()]
+    assert [j["id"] for j in archived] == ["1"]

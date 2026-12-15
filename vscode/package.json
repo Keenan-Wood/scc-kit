@@ -144,24 +144,28 @@
         "steps": [
           {
             "id": "install",
+            "completionEvents": ["onCommand:scc.installCli"],
             "title": "Install the scc command in WSL",
             "description": "The kit runs inside WSL (ssh, rsync, the SSH session).\n[Install it](command:scc.installCli)",
             "media": { "markdown": "walkthrough/install.md" }
           },
           {
             "id": "ssh",
+            "completionEvents": ["onCommand:scc.doctor"],
             "title": "Set up SSH to the SCC",
             "description": "One Host block in WSL's ~/.ssh/config lets every command reuse one login.\n[Check setup](command:scc.doctor)",
             "media": { "markdown": "walkthrough/ssh.md" }
           },
           {
             "id": "project",
+            "completionEvents": ["onCommand:scc.init"],
             "title": "Set up this project",
             "description": "Asks where the project lives on the SCC and writes its settings.\n[Set Up Project](command:scc.init)",
             "media": { "markdown": "walkthrough/project.md" }
           },
           {
             "id": "job",
+            "completionEvents": ["onCommand:scc.submit", "onCommand:scc.newJob"],
             "title": "Make and submit a job",
             "description": "The wizard turns a Python function or a command into a job script.\n[New Job](command:scc.newJob)",
             "media": { "markdown": "walkthrough/job.md" }

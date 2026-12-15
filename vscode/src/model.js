@@ -19,7 +19,7 @@
  * @typedef {{jobs: Record<string, Job>, last_auto_poll?: number,
  *   last_checked?: number|null, session_closed?: number|null}} JobRecord
  * @typedef {{queueSec: number, longMin: number}} Polling  QUEUE_POLL_SEC, LONG_POLL_MIN
- * @typedef {'queue'|'end'|'long'|'cancel'} PollReason
+ * @typedef {'queue'|'end'|'long'|'cancel'|'acct'} PollReason
  *
  * @typedef {'error'|'running'|'queued'|'cancelling'|'fetching'|'done'|'cancelled'} Phase
  *   cancelling: qdel sent, still in the queue; cancelled: finished after a qdel, fetched.
@@ -32,12 +32,15 @@
  * @typedef {'error'|'session'|'cancelling'|'running'|'queued'|'stopped'|'fetching'|'done'|'idle'} Kind
  * @typedef {{kind: Kind, subject: JobView[], active: JobView[], recent: JobView[],
  *   watcher: boolean, sessionClosed: number|null, lastChecked: number|null,
- *   nextDue: number|null, pollReason: PollReason|null, now: number, empty: boolean}} Model
+ *   nextDue: number|null, pollReason: PollReason|null, now: number, empty: boolean,
+ *   pending: JobView[], needsWatcher: boolean}} Model
  *   kind: what the status bar leads with; subject: the jobs it is about;
  *   sessionClosed: when the watcher found the SCC session closed (null = not known closed).
  */
 
-const HEARTBEAT_MAX = 120;  // s: older heartbeat = watcher gone (as in scc_jobs.py)
+// s: older heartbeat = watcher gone. jobs.py uses max(120, 4 x its 30 s tick); the extra minute
+// covers WSL's clock drifting from Windows' after sleep (the heartbeat is a WSL timestamp).
+const HEARTBEAT_MAX = 180;
 const LEAD = 240;           // s: 5-minute polling starts this long before an expected end
 const MIN_INTERVAL = 300;   // s: polling interval near an expected end
 const QUEUE_FAST = 600;     // s: a waiting job is checked every queueSec this long after submit
@@ -94,6 +97,9 @@ function summarize(rec, o) {
     .sort((a, b) => (b.finished_at || 0) - (a.finished_at || 0))
     .map(j => jobView(j, now));
   const unseen = recent.filter(v => !o.seen.has(v.job.id));
+  // finished, but not fetched yet (or its accounting record not written yet): the watcher is
+  // still needed for these, as watch_loop in jobs.py keeps running for them (review X-M1)
+  const pending = jobs.filter(j => j.state === 'finished' && (!j.fetched_at || j.acct_pending)).map(j => jobView(j, now));
   const sessionClosed = (rec && rec.session_closed) || null;
 
   /** @type {[Kind, JobView[]][]} first non-empty case wins */
@@ -110,7 +116,8 @@ function summarize(rec, o) {
   const [kind, subject] = cases.find(([, s]) => s.length) || ['idle', []];
 
   return {
-    kind, subject, active, recent, sessionClosed, now,
+    kind, subject, active, recent, sessionClosed, now, pending,
+    needsWatcher: active.length > 0 || pending.length > 0,
     watcher: o.heartbeat != null && now - o.heartbeat < HEARTBEAT_MAX,
     lastChecked: (rec && rec.last_checked) || null,
     ...nextPoll(rec, o.polling || POLLING, now),
@@ -124,7 +131,7 @@ function summarize(rec, o) {
  * @param {Model} m @param {number|null} lastTry when we last tried (s) @param {boolean} enabled
  */
 function shouldStartWatcher(m, lastTry, enabled) {
-  return enabled && m.active.length > 0 && !m.watcher
+  return enabled && m.needsWatcher && !m.watcher
     && (lastTry == null || m.now - lastTry >= RESTART_GAP);
 }
 
@@ -145,8 +152,12 @@ function waiting(j) {
  */
 function nextPoll(rec, p, now) {
   const active = jobsOf(rec).filter(j => j.state !== 'finished');
-  if (!rec || !active.length) return { nextDue: null, pollReason: null };
+  if (!rec) return { nextDue: null, pollReason: null };
   const last = rec.last_auto_poll || 0;
+  if (!active.length) {
+    return jobsOf(rec).some(j => j.acct_pending)
+      ? { nextDue: Math.max(last + MIN_INTERVAL, now), pollReason: 'acct' } : { nextDue: null, pollReason: null };
+  }
   const queueS = Math.max(30, p.queueSec);
   const end = Math.min(...active.map(j => j.expected_end)) - LEAD;
   /** @type {[number, PollReason][]} */
@@ -188,7 +199,7 @@ function clock(t, now) {
   const d = new Date(t * 1000);
   const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   if (d.toDateString() === new Date(now * 1000).toDateString()) return hm;
-  return `${d.toLocaleString('en-US', { month: 'short' })} ${d.getDate()} ${hm}`;
+  return `${d.toLocaleString(undefined, { month: 'short' })} ${d.getDate()} ${hm}`;   // the user's locale
 }
 
 /** Parse watch.heartbeat ("1796777672.45") or null. @param {string} text */
@@ -230,7 +241,8 @@ function jobsOf(rec) {
 /** Whether a workspace-relative path is a job script or spec the kit may submit: jobs/NAME.sh or
  *  jobs/NAME.py (a spec is Python the kit runs, so nothing else qualifies). @param {string} rel */
 function isJobPath(rel) {
-  return /^jobs\/[^/\\]+\.(sh|py)$/.test(rel);
+  // plain names only: VS Code would also expand ${...} in a task argument (review L12)
+  return /^jobs\/[A-Za-z0-9][A-Za-z0-9._-]*\.(sh|py)$/.test(rel);
 }
 
 /** The JSON object a command printed, even after banner lines from a login profile: the last line

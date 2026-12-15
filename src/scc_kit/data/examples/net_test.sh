@@ -9,7 +9,8 @@
 #      itself sets http_proxy/https_proxy, which the job reports);
 #   2. a real package download with pip (index on pypi.org, file on files.pythonhosted.org);
 #   3. a real GitHub release download (the host uv downloads Python from);
-#   4. a C compiler on the node, by compiling and running a small program (expect 5050).
+#   4. a C compiler on the node, by compiling and running a small program (expect 5050);
+# and it reports whether the scheduler confines the job to its requested cores.
 # Nothing is installed; everything is written to the job's $TMPDIR and removed with it.
 #
 #$ -P yourproject
@@ -31,6 +32,12 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/net_test.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 say "net_test: job ${JOB_ID:-?} on ${HOSTNAME:-$(hostname)} (queue ${QUEUE:-?}), $(date '+%F %T')"
+
+# Cores: does the scheduler confine the job to the cores it requested? (The kit pins tasks to
+# these if so; otherwise to the node's idlest NSLOTS cores.)
+allowed=$(sed -nE 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)
+ncpu=$(python3 -c 'import os; print(len(os.sched_getaffinity(0)))' 2>/dev/null || echo ?)
+say "      cores: NSLOTS=${NSLOTS:-1}, this job may run on $ncpu of $(nproc --all) (Cpus_allowed_list $allowed)$( [[ $ncpu == "${NSLOTS:-1}" ]] && echo ': confined by the scheduler' || echo ': not confined')"
 
 # 0. Proxy settings the job sees (curl, pip and uv use these; VSCODE_PROXY_URI is not one).
 proxies=$(env | grep -iE '^(https?|all|no)_proxy=' | sort)

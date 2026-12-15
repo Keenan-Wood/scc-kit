@@ -9,8 +9,11 @@ from the project root, with the job's own Python (the SCC env from uv.lock, if a
 - TARGET is ``path/to/file.py:function`` or ``package.module:function``; the project root is
   put first on ``sys.path``, so the function's own imports work as they do locally.
 - JSON is an object (keyword arguments) or a list (positional arguments).
-- A return value other than None is saved as JSON in ``results/.runs/NAME/N.json``
+- A return value other than None is saved as JSON in ``results/.runs/NAME/<key>.json``, where
+  key is a hash of the target and its arguments (so editing the spec never gives an old file a
+  new meaning), as {"target", "args", "value", "call", "job_id", "task_id", "finished"}
   (``repr`` for values JSON can't hold), so a small function needn't write files itself.
+- A ``src/`` layout works: ``module:function`` is found under the project root or ``src/``.
 - Exit status: 0 on success; 1 if the function raised (the traceback is printed); the
   ``resume_exit`` status (3 unless set otherwise; SCC_RESUME_EXIT in jobs) if it saved its
   work and stopped early: ``raise scc_kit.Stop()`` (inside jobs, ``scc_kit`` is provided by
@@ -22,6 +25,7 @@ from the project root, with the job's own Python (the SCC env from uv.lock, if a
 Standard library only, Python 3.8+ (it runs under whatever Python the job uses).
 """
 import argparse
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -31,6 +35,7 @@ import time
 import traceback
 import types
 from pathlib import Path
+
 
 def resume_exit() -> int:
     """The 'saved and stopped, resubmit' exit status: SCC_RESUME_EXIT (as qsub passes it to
@@ -76,6 +81,9 @@ def load_function(target: str):
     root = os.getcwd()
     if root not in sys.path:
         sys.path.insert(0, root)
+    src = os.path.join(root, "src")              # a src/ layout, as the local check accepts
+    if os.path.isdir(src) and src not in sys.path:
+        sys.path.insert(1, src)
     if mod_part.endswith(".py") or "/" in mod_part:
         path = Path(mod_part)
         if not path.is_file():
@@ -96,13 +104,23 @@ def load_function(target: str):
     return func
 
 
-def save_result(job: str, call: str, value) -> Path:
-    out = Path("results") / ".runs" / job / f"{call}.json"
+def result_key(target: str, args) -> str:
+    """The name of a call's result file: the same call always gets the same name."""
+    text = json.dumps([target, args], sort_keys=True, separators=(",", ":"), default=repr)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def save_result(job: str, call: str, target: str, args, value) -> Path:
+    out = Path("results") / ".runs" / job / "{}.json".format(result_key(target, args))
     out.parent.mkdir(parents=True, exist_ok=True)
+    record = {"target": target, "args": args, "value": value, "call": call,
+              "job_id": os.environ.get("JOB_ID"), "task_id": os.environ.get("SGE_TASK_ID"),
+              "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     try:
-        text = json.dumps(value, indent=1, default=repr)
+        text = json.dumps(record, indent=1, default=repr)
     except (TypeError, ValueError):
-        text = json.dumps(repr(value))
+        record["value"] = repr(value)
+        text = json.dumps(record, indent=1, default=repr)
     tmp = out.with_name(".{}.{}.tmp".format(out.name, os.getpid()))   # unique per writer
     tmp.write_text(text + "\n", encoding="utf-8")
     os.replace(str(tmp), str(out))
@@ -141,7 +159,7 @@ def main(argv=None) -> int:
         traceback.print_exc()
         return 1
     if value is not None:
-        print(f"scc_run: returned {json.dumps(value, default=repr)[:300]} -> {save_result(a.job, a.call, value)}",
+        print(f"scc_run: returned {json.dumps(value, default=repr)[:300]} -> {save_result(a.job, a.call, a.target, args, value)}",
               flush=True)
     return 0
 

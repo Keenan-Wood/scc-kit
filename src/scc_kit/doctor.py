@@ -23,8 +23,9 @@ def run() -> int:
 
     print(f"scc-kit {__version__} (Python {sys.version.split()[0]}, {sys.executable})")
     print("this machine")
-    from .vsix import in_wsl
     import os
+
+    from .vsix import in_wsl
     if os.name == "nt":
         fail("running on Windows: the kit runs inside WSL", "open a WSL terminal and run scc there")
     elif in_wsl():
@@ -50,10 +51,12 @@ def run() -> int:
     for e in cfg.errors:
         fail(e, "scc config set KEY VALUE, or scc config edit [--user]")
 
-    from .init import resolve_host, ssh_hosts
+    from .init import resolve_host, ssh_effective, ssh_hosts
     print("ssh")
     hosts = ssh_hosts()
     h = hosts.get(cfg["host"])
+    if h is not None:
+        h = ssh_effective(cfg["host"])          # what ssh will use: Host *, Match, Include, Key=value
     alias, _ = resolve_host(cfg["host"])
     if h is None and alias != cfg["host"]:
         fail(f"host {cfg['host']!r} is a server name, not an SSH Host alias (ssh would skip your "
@@ -63,14 +66,20 @@ def run() -> int:
         fail(f"no 'Host {cfg['host']}' block in ~/.ssh/config", "see the README, Install, step 2")
     else:
         ok(f"Host {cfg['host']} -> {h.get('user', '?')}@{h.get('hostname', '?')}")
-        missing = [k for k in ("controlmaster", "controlpath", "controlpersist") if k not in h]
+        # ssh -G lists every option, unset ones with their defaults (no, none, 0)
+        unset = lambda k: str(h.get(k, "")).lower() in ("", "no", "false", "none", "0")   # noqa: E731
+        missing = [k for k in ("controlmaster", "controlpath", "controlpersist") if unset(k)]
         if missing:
             fail(f"Host {cfg['host']} lacks {', '.join(missing)}: every command would ask for Duo again",
                  "add ControlMaster auto, ControlPath ~/.ssh/cm-%r@%h-%p, ControlPersist 10h")
-        keep = [k for k in ("serveraliveinterval", "serveralivecountmax", "connecttimeout") if k not in h]
+        keep = [k for k in ("serveraliveinterval", "connecttimeout") if unset(k)]
         if keep:
             warn(f"Host {cfg['host']} lacks {', '.join(keep)} (a dropped connection can hang ~15 min)",
                  "add ServerAliveInterval 60, ServerAliveCountMax 3, ConnectTimeout 20")
+
+    print(f"SCC rules the kit applies (BU Research Computing, checked {config.SCC_RULES_CHECKED})")
+    for rule, url in config.SCC_RULES:
+        print(f"  · {rule}" + (f"\n      {url}" if url else ""))
 
     from . import cluster
     print("SCC limits (cluster snapshot)")
@@ -126,7 +135,7 @@ def run() -> int:
         if not (root / ".claude" / "hooks" / "scc-guard.sh").is_file():
             warn("no Claude Code guard hook (.claude/hooks/scc-guard.sh)", "scc init adds it")
         if stamp is None:
-            fail(".claude/scc.md missing", "scc init")
+            fail("the scc-jobs skill (.claude/skills/scc-jobs/) is missing", "scc init")
         elif _ver(stamp) < _ver(__version__):
             warn(f"project files from scc-kit {stamp}", "scc init updates them")
         else:

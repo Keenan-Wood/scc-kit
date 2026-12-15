@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.1.0
+
+The rest of the code review's fixes, and a Claude Code skill for writing jobs.
+
+- **Claude Code skill `scc-jobs`.** `scc init` installs `.claude/skills/scc-jobs/`, replacing `.claude/scc.md`: a short workflow (spec, `scc new`, `scc preview`, hand-over) that loads when the task calls for it or Claude works on files in `jobs/`, with reference files read only when needed (rules, GPUs, pools and checkpoints, data and uploads, status and sizing) and three example specs. You can start it yourself: `/scc-jobs sweep run_case over phi and 10 seeds`. It reads your limits with `scc config`, so it never goes stale. The safety rules stay always on: the CLAUDE.md sentence, the permissions and the guard hook.
+- **Guard hook:** here-documents, `$(...)` inside quotes and `bash -n` are read correctly, so harmless commands aren't blocked.
+- **Python envs on the SCC.**
+  - An env is never pruned while a queued or running job may need it: a submit counts as use, and none goes sooner than `limits.max_hrt` plus a week; `env_prune_days = 0` means never.
+  - A busy scheduler no longer makes a running build look finished; jobs waiting on a failed build move to the new one instead of starting on a missing env.
+  - The build prediction checks wheels against the Python in `.python-version`; `module load x # comment` works.
+- **Checks before submitting.**
+  - An array whose `-t` × `CHUNK` misses lines of its tasks file is refused; a tasks or units file that `.sccignore` keeps back is refused.
+  - A script changed after its check (picker still open) is refused; the picker's check is used once.
+  - A warning when this project still has jobs queued or running: their unstarted tasks will run what this upload brings.
+  - rsync errors in the upload preview (a broken `.sccignore`) stop the check instead of showing a too-small upload.
+  - GPU jobs with `-l buyin` may ask for more than 48 hours (a warning, not an error).
+- **The job record and pools.**
+  - Return values are saved per call, named by a hash of the target and arguments, with the arguments, job and task IDs and time: an edited spec never mixes up old results.
+  - A missing accounting record is asked for again at the next checks before "no accounting record".
+  - `--from-pilot` replaces or removes `max_minutes` too.
+  - Pool claims are owned by an exclusive `owner.json`, safe against NFS retransmissions; one listing of the claims folder per pass.
+  - Jobs finished more than 30 days ago move to `.scc/jobs-archive.jsonl`; the dashboard and status file are rewritten only when something changed (or every 5 minutes), not every 30 s.
+  - A job submitted while the watcher was stopping is no longer left unwatched.
+- **SSH and the SCC.**
+  - `~/.ssh/config` is read properly (`Keyword=value`, quotes, options from `Host *`), and `ssh -G` gives the effective settings when available.
+  - Login-profile output on the SCC no longer breaks the cluster snapshot.
+  - Tasks are pinned to the cores the scheduler gave the job, or to the node's idlest cores, instead of fixed offsets that piled jobs onto the same cores; `net_test` reports which applies.
+  - `scc doctor` lists the SCC rules the kit applies, with BU's pages and the date they were checked (720 h for any OMP job, 48 h for GPU jobs, buy-in 12 h, the reapers).
+- **Confidential data.** With `remote_dir` under `/restricted/`, Claude Code is denied reading `results/` and `logs/`.
+- **`scc new`.** Ranges can be written `0..9` (both ends); command jobs default to their script's name.
+- **VS Code extension.**
+  - Finished but unfetched jobs keep the watcher going; without one the bar says "done · not fetched".
+  - Error states show next to failures; job names can't render as icons; dates follow your locale.
+  - Nothing runs in Remote-SSH, Dev Container or Codespaces windows; settings are re-read only while jobs need watching; a workspace folder added later is picked up; overlapping reloads and a deleted record are handled; failures are logged in the SCC Jobs output channel; prompts can be silenced.
+- **Engineering.** CI runs ruff, shellcheck and actionlint, the tests on Python 3.11 and 3.13, the Windows read-only commands, a contract test between the extension and the CLI, and the VS Code integration test under a virtual display. Releases carry `SHA256SUMS`. Small helpers live in one module (`_common.py`).
+
 ## 1.0.1
 
 Fixes from an independent code review: failures now show as failures, nothing is lost quietly, and the safety promises match what the code enforces.

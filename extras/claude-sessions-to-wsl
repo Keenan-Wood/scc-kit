@@ -20,9 +20,11 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 DRY = False
+IN_USE_S = 120          # a session written to this recently may still be open in Windows
 
 
 def encode(path):
@@ -109,6 +111,19 @@ def copy_session(src, dst):
     return n
 
 
+def private(path):
+    """Files 0600, folders 0700: a Windows drive reports everything as 0777, and copies keep that."""
+    for p in [path, *path.rglob("*")] if path.is_dir() else [path]:
+        os.chmod(p, 0o700 if p.is_dir() else 0o600)
+
+
+def write_atomic(path, text):
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
 def copy_memory(win_mem, wsl_mem):
     if not win_mem.is_dir():
         return
@@ -118,7 +133,9 @@ def copy_memory(win_mem, wsl_mem):
             print(f"  memory  copied           {f.name}")
             if not DRY:
                 wsl_mem.mkdir(parents=True, exist_ok=True)
+                os.chmod(wsl_mem, 0o700)
                 shutil.copy2(f, d)
+                private(d)
         elif f.name == "MEMORY.md":
             have = set(d.read_text(encoding="utf-8").splitlines())
             add = [ln for ln in f.read_text(encoding="utf-8").splitlines()
@@ -127,8 +144,7 @@ def copy_memory(win_mem, wsl_mem):
                 print(f"  memory  +{len(add)} index line(s) MEMORY.md")
                 if not DRY:
                     text = d.read_text(encoding="utf-8")
-                    d.write_text(text + ("" if text.endswith("\n") else "\n")
-                                 + "\n".join(add) + "\n", encoding="utf-8")
+                    write_atomic(d, text + ("" if text.endswith("\n") else "\n") + "\n".join(add) + "\n")
 
 
 def main():
@@ -169,6 +185,9 @@ def main():
             if dst.exists():
                 print(f"  session already present  {label}")
                 continue
+            if time.time() - src.stat().st_mtime < IN_USE_S:
+                print(f"  session in use, skipped   {label}  (close it in Windows, then run this again)")
+                continue
             if DRY:
                 print(f"  session would copy       {label}")
                 continue
@@ -177,6 +196,7 @@ def main():
             side = win_dir / src.stem
             if side.is_dir() and not (wsl_dir / src.stem).exists():
                 shutil.copytree(side, wsl_dir / src.stem)
+                private(wsl_dir / src.stem)
             print(f"  session copied           {label}  ({n} cwd lines rewritten)")
             copied += 1
         copy_memory(win_dir / "memory", wsl_dir / "memory")

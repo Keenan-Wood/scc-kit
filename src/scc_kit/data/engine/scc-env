@@ -28,14 +28,17 @@
 # exits 100, which leaves it in SGE's error state so the waiting job never starts. The next
 # submit with that lockfile deletes the failed build job and tries again.
 #
-# Envs whose jobs last started more than ENV_PRUNE_DAYS ago are removed.
+# An env is pruned when no submit or job has used it for ENV_PRUNE_DAYS days (0: never), and
+# never sooner than the longest run time (MAX_HRT) plus a week in the queue, so a job that
+# is still queued or running keeps its env.
 #
 # Environment: PY_ENV, ENV_PRUNE_DAYS, ENV_PLAN (login|job), ENV_MODULES, PROJECT,
-# REQUIRE_BUYIN; ENV_CORES (4) and ENV_HRT (2:00:00) for the build job.
+# REQUIRE_BUYIN, MAX_HRT; ENV_CORES (4) and ENV_HRT (2:00:00) for the build job.
 set -euo pipefail
 ENV_PRUNE_DAYS_DEFAULT=14
 DAYS=${SCC_ENV_PRUNE_DAYS:-${ENV_PRUNE_DAYS:-$ENV_PRUNE_DAYS_DEFAULT}}
 CORES_N=${ENV_CORES:-4}
+QUEUE_ALLOWANCE_MIN=$(( 7 * 1440 ))   # a queued job may wait this long for its env
 HRT=${ENV_HRT:-2:00:00}
 KIT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
@@ -72,9 +75,12 @@ if [[ ${1:-} == --build ]]; then
   }
   say "python env $key: build job ${JOB_ID:-?} on ${HOSTNAME:-?}, $(date '+%F %T')"
   [[ $(lock_key) == "$key" ]] || fail "uv.lock changed since this build was submitted; submit the job again"
+  set -f
   for m in ${ENV_MODULES:-}; do
+    [[ $m == \#* ]] && break                                # a comment after the module names
     module load "$m" >&2 || fail "module load $m failed"
   done
+  set +f
   for url in https://pypi.org/simple/ https://github.com/; do
     curl -sS -o /dev/null --max-time 30 "$url" 2>/dev/null || fail "this node can't reach $url"
   done
@@ -85,7 +91,29 @@ if [[ ${1:-} == --build ]]; then
   export UV_CONCURRENT_BUILDS=1 MAKEFLAGS=-j$n CMAKE_BUILD_PARALLEL_LEVEL=$n MAX_JOBS=$n \
     CARGO_BUILD_JOBS=$n OMP_NUM_THREADS=$n
   pin=()
-  if cores=$(python3 -c 'import os; a = sorted(os.sched_getaffinity(0)); n = int(os.environ.get("NSLOTS", "1")); print(",".join(map(str, a[:n])))' 2>/dev/null) \
+  if cores=$(NSLOTS=$n python3 -c '
+import os, time
+a = sorted(os.sched_getaffinity(0))
+n = int(os.environ["NSLOTS"])
+if len(a) > n:
+    # not confined to its own cores by the scheduler: take the n idlest (over 0.5 s), task
+    # number breaking ties, rather than fixed offsets other jobs on the node would share
+    def idle():
+        d = {}
+        with open("/proc/stat") as f:
+            for line in f:
+                if line.startswith("cpu") and line[3].isdigit():
+                    x = line.split()
+                    d[int(x[0][3:])] = int(x[4]) + int(x[5])
+        return d
+    try:
+        s = idle(); time.sleep(0.5); e = idle()
+    except OSError:
+        s = e = {}
+    o = (int(os.environ.get("SGE_TASK_ID", "1")) - 1) * n % len(a)
+    a = sorted(sorted(a, key=lambda c: (-(e.get(c, 0) - s.get(c, 0)), (c - o) % len(a)))[:n])
+print(",".join(map(str, a)))
+' 2>/dev/null) \
       && [[ -n $cores ]] && command -v taskset >/dev/null; then
     pin=(taskset -c "$cores")
   fi
@@ -119,19 +147,35 @@ submit_build() { # qsub the build job; prints its ID
   qsub "${opts[@]}" bash -l "$KIT/scc-env" --build | head -1 | cut -d. -f1
 }
 
-result=""
+build_state() { # JOB_ID -> alive | gone | unknown (one failed qstat doesn't make a live build dead)
+  local out _
+  for _ in 1 2 3; do
+    if out=$(qstat -j "$1" 2>&1); then echo alive; return; fi
+    if [[ $out == *"do not exist"* ]]; then echo gone; return; fi
+    sleep "${SCC_ENV_RETRY_S:-5}"
+  done
+  echo unknown
+}
+
+result="" old="" waiting=""
 if [[ -f $env/.complete ]]; then
   say " python env $key: reused"
   result="READY $env"
 else
   if [[ -f $failed ]]; then
     old=$(cat "$failed")
-    say " python env $key: the last build job ($old) failed, see logs/scc_env.$old.log; removing it and trying again"
-    [[ $old =~ ^[0-9]+$ ]] && qdel "$old" > /dev/null 2>&1 || true
+    [[ $old =~ ^[0-9]+$ ]] || old=""
+    say " python env $key: the last build job (${old:-?}) failed, see logs/scc_env.${old:-?}.log; trying again"
+    # jobs submitted earlier wait for it: they are moved to the new build (or released once the
+    # env is ready) before it is deleted, so none starts on an env that isn't there
+    [[ -n $old ]] && waiting=$(qstat -j "$old" 2>/dev/null | sed -nE 's/^jid_successor_list:[[:space:]]*//p' | tr -d ' ')
     rm -f "$failed"
   fi
   id=$(cat "$building" 2>/dev/null || true)
-  if [[ $id =~ ^[0-9]+$ ]] && qstat -j "$id" > /dev/null 2>&1; then
+  state=gone
+  [[ $id =~ ^[0-9]+$ ]] && state=$(build_state "$id")
+  if [[ $state != gone ]]; then
+    [[ $state == unknown ]] && say " python env $key: couldn't ask the scheduler about build job $id; assuming it still runs"
     say " python env $key: being built by job $id; this job waits for it"
     result="HOLD $id old $env"
   else
@@ -169,17 +213,42 @@ else
   fi
 fi
 
-# Prune envs no job has started in for DAYS days (stamp: .last_used, touched by jobs, else
-# .complete), and unfinished ones that no build job is working on.
+if [[ -n $old ]]; then                       # retire the failed build job
+  if [[ -n $waiting && $result == HOLD* ]]; then
+    new=${result#HOLD }; new=${new%% *}
+    if qalter -hold_jid "$new" "$waiting" > /dev/null 2>&1; then
+      say " python env $key: job(s) $waiting now wait for build job $new"
+    else
+      say "! couldn't move job(s) $waiting to build job $new: they will stop with \"isn't built\"; submit them again"
+    fi
+  elif [[ -n $waiting ]]; then
+    say " python env $key: job(s) $waiting were waiting for it; the env is ready now, so they start"
+  fi
+  qdel "$old" > /dev/null 2>&1 || true
+fi
+
+# a submit using the env counts as use (jobs also touch it when they start)
+[[ $result == READY* ]] && touch "$env/.last_used"
+
+# Prune envs unused for DAYS days (stamp: .last_used, touched by submits and jobs, else
+# .complete), never sooner than MAX_HRT plus the queue allowance; and unfinished ones that no
+# build job is working on. DAYS=0: never prune.
+hrt_min=$(( 720 * 60 ))
+if [[ ${MAX_HRT:-} =~ ^([0-9]+):([0-9]+):([0-9]+)$ ]]; then
+  hrt_min=$(( 10#${BASH_REMATCH[1]} * 60 + 10#${BASH_REMATCH[2]} ))
+fi
+keep_min=$(( DAYS * 1440 ))
+(( keep_min < hrt_min + QUEUE_ALLOWANCE_MIN )) && keep_min=$(( hrt_min + QUEUE_ALLOWANCE_MIN ))
 for d in "$root"/*/; do
+  [[ -d $d ]] || continue
   d=${d%/}
   k=${d##*/}
   [[ $d == "$env" || -f $root/.building-$k ]] && continue
   stamp=$d/.last_used; [[ -f $stamp ]] || stamp=$d/.complete
   if [[ ! -f $d/.complete ]]; then
     rm -rf "$d" && say " python env $k: removed (unfinished build)"
-  elif [[ -n $(find "$stamp" -maxdepth 0 -mmin +$(( DAYS * 1440 )) 2>/dev/null) ]]; then
-    rm -rf "$d" && say " python env $k: removed (no job started in $DAYS days)"
+  elif (( DAYS > 0 )) && [[ -n $(find "$stamp" -maxdepth 0 -mmin +"$keep_min" 2>/dev/null) ]]; then
+    rm -rf "$d" && say " python env $k: removed (unused for $(( keep_min / 1440 )) days)"
   fi
 done
 

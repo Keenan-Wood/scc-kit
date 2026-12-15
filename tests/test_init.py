@@ -11,8 +11,9 @@ OLD = Path(__file__).parent / "data" / "oldkit"
 def test_fresh_project_files(proj):
     assert (proj / "scc.toml").is_file()
     assert (proj / ".sccignore").is_file()
-    md = (proj / ".claude" / "scc.md").read_text()
-    assert md.startswith("<!-- scc-kit ") and "project `lab`" in md and "@@" not in md
+    skill = (proj / ".claude" / "skills" / "scc-jobs" / "SKILL.md").read_text()
+    assert skill.startswith("---\nname: scc-jobs\n") and "@@" not in skill
+    assert not (proj / ".claude" / "scc.md").exists()
     assert (proj / "CLAUDE.md").read_text().strip().endswith(POINTER)
     settings = json.loads((proj / ".claude" / "settings.json").read_text())
     s = settings["permissions"]
@@ -177,3 +178,71 @@ def test_ssh_include_and_server_name_in_doctor(tmp_path, scc, env):
     user.write_text(user.read_text().replace('host = "bu-scc"', 'host = "scc2.bu.edu"'))
     r = scc(p, "doctor", check=False)
     assert "is a server name" in r.stdout and "scc config set --user host bu-scc" in r.stdout
+
+
+def test_ssh_config_forms_and_inheritance(tmp_path, scc, env):
+    """R-1: Keyword=value, quoted values and options inherited from Host * count."""
+    ssh = Path(env["HOME"]) / ".ssh"
+    (ssh / "config").write_text(
+        "Host scc\n    HostName=scc1.bu.edu\n    User \"bu_me\"\n"
+        "Host scc4r\n    HostName = scc4.bu.edu\n"
+        "Host *\n    ControlMaster auto\n    ControlPath ~/.ssh/cm-%r@%h-%p\n    ControlPersist 10h\n"
+        "    ServerAliveInterval 60\n    ConnectTimeout 20\n")
+    import os
+
+    from scc_kit import init
+    old = os.environ.get("HOME")
+    os.environ["HOME"] = env["HOME"]
+    try:
+        hosts = init.ssh_hosts()
+        assert hosts["scc"]["hostname"] == "scc1.bu.edu" and hosts["scc"]["user"] == "bu_me"
+        assert hosts["scc4r"]["hostname"] == "scc4.bu.edu" and hosts["scc4r"]["controlmaster"] == "auto"
+        os.environ["SCC_SSH_G"] = "0"
+        assert init.ssh_effective("scc4r")["hostname"] == "scc4.bu.edu"
+    finally:
+        os.environ["HOME"] = old
+        os.environ.pop("SCC_SSH_G", None)
+    p = tmp_path / "p"
+    p.mkdir()
+    scc(p, "init", "--yes", "--project", "lab", "--remote-dir", "/projectnb/lab/me/p", "--extension", "no")
+    r = scc(p, "doctor", check=False)
+    assert "lacks" not in r.stdout, r.stdout                     # Host * supplies them
+    scc(p, "config", "set", "remote_dir", "/restricted/projectnb/lab/me/p")
+    (p / "jobs").mkdir(exist_ok=True)
+    r = scc(p, "preview", "jobs/none.sh", check=False)
+    assert r.returncode == 2 and "only through scc4.bu.edu" in r.stderr     # host scc -> scc1: refused
+    scc(p, "config", "set", "host", "scc4r")                     # HostName= form: scc4 is recognised
+    r = scc(p, "preview", "jobs/none.sh", check=False)
+    assert "only through scc4.bu.edu" not in r.stderr, r.stderr
+
+
+def test_ssh_dash_g_is_used_when_allowed(tmp_path, scc, env):
+    """R-1: with ssh available (a stub here; tests never run ssh), its -G answer wins."""
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    (stubs / "ssh").write_text('#!/bin/bash\n[[ $1 == -G ]] || exit 9\n'
+                               'printf "hostname scc4.bu.edu\\nuser from_g\\ncontrolmaster auto\\n'
+                               'controlpath /x\\ncontrolpersist 600\\nserveraliveinterval 60\\nconnecttimeout 20\\n"\n')
+    (stubs / "ssh").chmod(0o755)
+    e = {**env, "SCC_SSH_G": "1", "PATH": f"{stubs}:{env.get('PATH', '/usr/bin:/bin')}"}
+    from .conftest import run_scc
+    p = tmp_path / "p"
+    p.mkdir()
+    r = run_scc(e, p, "init", "--yes", "--project", "lab", "--extension", "no")
+    assert "/projectnb/lab/from_g/p" in (p / "scc.toml").read_text(), r.stdout
+
+
+def test_restricted_projects_keep_outputs_from_claude(proj, scc, env):
+    """S-7: remote_dir under /restricted/: Claude Code may not read results/ or logs/."""
+    home = Path(env["HOME"])
+    (home / ".ssh" / "config").write_text("Host scc\n  HostName scc1.bu.edu\nHost scc4\n  HostName scc4.bu.edu\n")
+    settings = proj / ".claude" / "settings.json"
+    assert "Read(./results/**)" not in settings.read_text()
+    scc(proj, "config", "set", "remote_dir", "/restricted/projectnb/lab/me/proj")
+    scc(proj, "config", "set", "host", "scc4")
+    scc(proj, "init", "--yes", "--extension", "no")
+    deny = json.loads(settings.read_text())["permissions"]["deny"]
+    assert "Read(./results/**)" in deny and "Read(./logs/**)" in deny
+    scc(proj, "config", "set", "remote_dir", "/projectnb/lab/me/proj")
+    scc(proj, "init", "--yes", "--extension", "no")
+    assert "Read(./results/**)" not in settings.read_text()

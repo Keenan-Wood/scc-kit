@@ -10,7 +10,7 @@
 # and the exit status. Passwords and Duo prompts go straight to the terminal (/dev/tty),
 # never through here, so they are not logged. The log keeps its last ~1 MB.
 set -uo pipefail
-cd "${SCC_ROOT:?run this through the scc command}"
+cd "${SCC_ROOT:?run this through the scc command}" || exit 1
 
 pause=0 log=1
 while [[ ${1:-} == --* && ${1:-} != -- ]]; do
@@ -39,7 +39,11 @@ if (( log )); then
   LOG=.scc/tasks.log
   mkdir -p .scc
   if [[ -f $LOG ]] && (( $(wc -c < "$LOG") > 1048576 )); then   # keep the last ~512 KB
-    tail -c 524288 "$LOG" | sed '1d' > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
+    # under a lock, so a line another task appends meanwhile isn't lost
+    ( flock 7
+      if (( $(wc -c < "$LOG") > 1048576 )); then
+        tail -c 524288 "$LOG" | sed '1d' > "$LOG.$$" && cat "$LOG.$$" > "$LOG"; rm -f "$LOG.$$"
+      fi ) 7> "$LOG.lock"
   fi
   printf '\n=== %s  %s: %s\n' "$(date '+%F %T')" "$name" "$*" >> "$LOG"
   "$@" 2>&1 | tee -a "$LOG"

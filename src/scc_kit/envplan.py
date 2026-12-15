@@ -45,6 +45,41 @@ def wheel_fits_scc(filename: str) -> bool:
     return False
 
 
+def wheel_fits_python(filename: str, py: tuple[int, int] | None) -> bool:
+    """A wheel the env's Python can use (py: (3, 12)); any wheel when py isn't known.
+    Tags: py3/py2.py3 (any 3.x), pyXY (XY or later), cpXY with abi3 (XY or later), cpXY
+    otherwise (exactly XY; free-threaded 't' builds don't fit a regular Python)."""
+    if py is None:
+        return True
+    m = re.match(r".+-([^-]+)-([^-]+)-[^-]+\.whl$", filename)
+    if not m:
+        return False
+    abis = m.group(2).split(".")
+    for tag in m.group(1).split("."):
+        t = re.fullmatch(r"(py|cp)(\d)(\d*)", tag)
+        if not t or int(t.group(2)) != py[0]:
+            continue
+        minor = int(t.group(3)) if t.group(3) else None
+        if t.group(1) == "py" and (minor is None or minor <= py[1]):
+            return True
+        if t.group(1) == "cp" and minor is not None:
+            if "abi3" in abis and minor <= py[1]:
+                return True
+            if minor == py[1] and any(a in ("none", f"cp{py[0]}{minor}") for a in abis):
+                return True
+    return False
+
+
+def python_version(root: Path) -> tuple[int, int] | None:
+    """The env's Python from .python-version (as uv reads it), or None if it isn't pinned."""
+    try:
+        first = (root / ".python-version").read_text(encoding="utf-8").split()[0]
+    except (OSError, IndexError):
+        return None
+    m = re.search(r"(\d+)\.(\d+)", first)
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
 def _wheel_name(w: dict) -> str:
     return w.get("filename") or (w.get("url") or w.get("path") or "").rsplit("/", 1)[-1]
 
@@ -54,8 +89,9 @@ def _is_project(pkg: dict) -> bool:
     return any(k in src for k in ("editable", "virtual")) or src.get("directory") == "."
 
 
-def needs_compiling(lock: dict) -> list[str]:
-    """Packages of the env (without dev groups) that have no wheel the SCC can use."""
+def needs_compiling(lock: dict, py: tuple[int, int] | None = None) -> list[str]:
+    """Packages of the env (without dev groups) that have no wheel the SCC can use (for the
+    env's Python py, when it is pinned)."""
     packages = lock.get("package", [])
     by_name: dict[str, list[dict]] = {}
     for p in packages:
@@ -75,7 +111,8 @@ def needs_compiling(lock: dict) -> list[str]:
             src = p.get("source", {})
             if "git" in src or "path" in src or "directory" in src:
                 out.append(name)                 # built from source by definition
-            elif not any(wheel_fits_scc(_wheel_name(w)) for w in p.get("wheels", [])):
+            elif not any(wheel_fits_scc(_wheel_name(w)) and wheel_fits_python(_wheel_name(w), py)
+                         for w in p.get("wheels", [])):
                 out.append(name)
     return sorted(set(out))
 
@@ -96,7 +133,7 @@ def plan(root: Path) -> tuple[str, str]:
         return "", ""
     except tomllib.TOMLDecodeError as e:
         return "login", f"uv.lock couldn't be read ({e}); the login node decides at submit"
-    compile_ = needs_compiling(lock)
+    compile_ = needs_compiling(lock, python_version(root))
     backend = project_backend(root)
     if backend.split(".")[0] in COMPILING_BACKENDS:
         compile_ = [f"this project ({backend})"] + compile_

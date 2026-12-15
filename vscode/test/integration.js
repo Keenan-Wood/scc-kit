@@ -52,7 +52,7 @@ async function run() {
   // the watcher is restarted for the active job with a stale heartbeat (once), with a keepalive
   c = await waitFor(x => x.includes('watch --start'));
   check('watcher auto-start', c.filter(x => x === 'watch --start').length === 1, c.join(' | '));
-  check('keepalive before the watcher (Windows window)', c.includes('keepalive'));
+  if (process.platform === 'win32') check('keepalive before the watcher (Windows window)', c.includes('keepalive'));
 
   // provided tasks (no tasks.json)
   const tasks = await vscode.tasks.fetchTasks({ type: 'scc' });

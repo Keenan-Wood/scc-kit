@@ -52,7 +52,7 @@ The kit runs inside **WSL** (Ubuntu on Windows). It needs `ssh`, `rsync` and a s
 
 3. **The scc command and the extension.** Installed from a GitHub release (the newest is on the [Releases](https://github.com/Keenan-Wood/scc-kit/releases) page):
    ```bash
-   uv tool install git+https://github.com/Keenan-Wood/scc-kit@v1.0.1
+   uv tool install git+https://github.com/Keenan-Wood/scc-kit@v1.1.0
    scc extension install          # the matching SCC Jobs extension, into Windows VS Code
    scc doctor                     # checks the tools, the SSH block and the rest
    ```
@@ -83,7 +83,7 @@ scc init
 | `scc.toml`, or `[tool.scc]` in `pyproject.toml` if there is one | this project's settings |
 | `~/.config/scc/config.toml` | your defaults (first run only) |
 | `.sccignore` | paths never uploaded (if missing) |
-| `.claude/scc.md` + one line in `CLAUDE.md` | the kit's rules for Claude Code |
+| `.claude/skills/scc-jobs/` + one line in `CLAUDE.md` | the kit's Claude Code skill: how to write, check and size jobs |
 | `.claude/settings.json` | Claude Code may preview and generate jobs (it asks you first); commands that submit or contact the SCC are denied |
 | `.claude/hooks/scc-guard.sh` | the hook that blocks those commands however they're written |
 | `.gitignore` | `.scc/` (git projects only) |
@@ -157,7 +157,7 @@ scc new jobs/phi_sweep.py
   - GPU work, or very uneven times → a [worker pool](#worker-pools-and-checkpoints);
   - otherwise → an array.
 - **On the SCC** each call runs as `python3 "$SCC_KIT/scc_run.py" --job NAME --call N TARGET 'JSON'`. That's a small runner the kit uploads at submit. It imports your function using the job's own Python (the [SCC env](#python-environments)), so arguments must be JSON values.
-  - A function's **return value** is saved to `results/.runs/NAME/N.json`, so a small function doesn't have to write files.
+  - A function's **return value** is saved under `results/.runs/NAME/`, one file per call named by a hash of the call (target and arguments), with the arguments, the job and task IDs and the time, so a small function doesn't have to write files and an edited spec never mixes up old results.
   - An exception fails the call (exit 1).
   - `raise SystemExit(3)` after saving a checkpoint means "stopped, resubmit" ([Checkpoints](#checkpoints)).
 - **Changing a job:** edit the spec and run `scc new jobs/NAME.py` again. Generated scripts say so at the top. `scc new` never overwrites a script it didn't make (`--force` to do it anyway).
@@ -165,7 +165,7 @@ scc new jobs/phi_sweep.py
 ### The wizard
 `scc new` with no arguments, or **SCC: New Job…**, asks:
 - what each call runs: a function (it then asks for each of the function's parameters), a command with `{placeholders}`, or one command;
-- the parameter values (`0.1,0.2,0.3`, or a range `0:10`);
+- the parameter values (`0.1,0.2,0.3`, or a range: `0..9`, or `0:10` as in Python, also 0 to 9);
 - roughly how many minutes a call takes;
 - cores and GPUs, a name, and a summary.
 
@@ -451,7 +451,7 @@ Uploaded files can't be written by your group or others on the SCC (`--chmod=go-
   - A changed lockfile makes a new environment next to the old one, so running jobs keep theirs.
 - **Where it is built.** BU's login nodes are for light work: a process is stopped after 15 minutes of CPU time. So:
   - **Prebuilt packages only** (wheels for Linux, the usual case): installed on the login node at submit with `uv sync --no-build`, which only downloads and copies files.
-  - **Anything that needs compiling** (a package published only as source, a git or local-path dependency, or a project built with maturin, scikit-build or meson-python): built by a short **build job** (4 cores, 2 hours, your project, the shared nodes), and your job is submitted to wait for it (`-hold_jid`). The build job loads your job's `module load` modules, so code compiles against the libraries it runs with, and uses no more than its 4 cores.
+  - **Anything that needs compiling** (a package published only as source, a git or local-path dependency, or a project built with maturin, scikit-build or meson-python): built by a short **build job** (4 cores, 2 hours, your project; with `-l buyin` if `require_buyin` is set, otherwise any node that takes it), and your job is submitted to wait for it (`-hold_jid`). The build job loads your job's `module load` modules, so code compiles against the libraries it runs with, and uses no more than its 4 cores.
   - **You still submit once.** `scc preview` and the confirmation screen say which way it will go, from `uv.lock`. On the login node, `--no-build` has the last word: whatever it refuses goes to the build job.
   - **Following it:** the build job appears in the status bar and `scc status` as `scc_env_<hash>`, and its log comes back as `logs/scc_env.<id>.log`. A second submit with the same lockfile waits for the same build job.
   - **If the build fails**, the build job stays in the queue in error state, so the job waiting for it never starts. Fix the cause (often a missing module: add its `module load` to the job) and submit again: that removes the failed build job and builds afresh. Jobs also check that their environment is complete before running anything.
@@ -512,8 +512,9 @@ The ⊘ button in the job list, the **Cancel** link in the hover, **SCC: Cancel 
 ## Claude Code
 
 `scc init` sets Claude Code up for the kit.
-- **The rules:** `.claude/scc.md` holds the kit's capabilities, guidelines and rules: when to use the SCC, job types, required directives, GPU, pool and checkpoint rules, and uploads.
-  - It's written from your current settings and refreshed by `scc init` and `scc config set`.
+- **The skill:** `.claude/skills/scc-jobs/` teaches Claude the kit: when to use the SCC, the workflow (spec, `scc new`, `scc preview`, hand-over), job types, and reference files for rules, GPUs, pools and checkpoints, data and uploads, and sizing from finished jobs.
+  - Claude loads it when the task calls for it (or when it works on files in `jobs/`); you can also start it yourself: `/scc-jobs sweep run_case over phi and 10 seeds`.
+  - It reads your current limits with `scc config`, so it never goes stale; `scc init` replaces it on upgrades.
   - `CLAUDE.md` gets one sentence pointing to it, which also says never to run commands that contact the SCC.
 - **The permissions:** `.claude/settings.json`:
   - lets Claude run `scc status`, `scc pool status|check`, `scc config`, `scc doctor` and `scc dashboard` without asking;
@@ -521,6 +522,7 @@ The ⊘ button in the job list, the **Cancel** link in the hover, **SCC: Cancel 
   - denies anything that contacts the SCC or changes the job record or settings, as well as `ssh`, `rsync`, `qsub` and `qdel`.
 - **The guard hook:** `.claude/hooks/scc-guard.sh` checks every shell command Claude runs and blocks those that reach the SCC however they're written: another path to `scc`, `uv run`, `python -m scc_kit`, `wsl.exe -e`, `bash -c '…'`.
 - **What this does and doesn't guarantee:** the rules and the hook see the command line, not what a program does when it runs. Code Claude writes, such as a spec or a script it then runs, could still reach the SCC through an open SSH session. Treat the permissions as guard rails; review what Claude asks to run, and for repositories you don't trust, use Claude Code's [sandbox](https://code.claude.com/docs/en/sandboxing) or keep the SSH session closed while it works.
+- **Confidential data:** with `remote_dir` under `/restricted/`, `scc init` also denies Claude Code reading `results/` and `logs/`, since they may hold that data and whatever Claude reads goes to the model provider. The cost: Claude can't size the next job from your outputs or debug from logs without you pasting what it may see. Run `scc init` again after changing `remote_dir` to switch this on or off.
 - **Typical use:** Claude writes `jobs/NAME.py`, asks to run `scc new` and `scc preview`, and tells you the script is ready. You review it and submit.
 - **Windows-opened folders:** Claude reads `.scc/status.txt` for job status.
 
@@ -530,7 +532,7 @@ Installs are pinned to a release tag, so nothing changes until you choose a newe
 ```bash
 uv tool install --force git+https://github.com/Keenan-Wood/scc-kit@vX.Y.Z   # the scc command
 scc extension install          # the matching extension (VS Code also offers this when they differ)
-scc init                       # in each project: refreshes .claude/scc.md and the permissions
+scc init                       # in each project: refreshes the scc-jobs skill, the guard hook and the permissions
 ```
 Commands print a one-line reminder in projects whose kit files are older than the command.
 
@@ -572,7 +574,8 @@ hatch_build.py     packages vscode/ into the wheel as scc_kit/data/scc-jobs.vsix
 - **Building:** `uv build`.
 - **Releasing:** set `__version__` in `src/scc_kit/__init__.py`, add a CHANGELOG entry, update the `@vX.Y.Z` in the README's and the walkthrough's install lines, tag `vX.Y.Z` and push; the release workflow attaches the wheel and the VSIX to the release.
 - **The install source** is `git+https://github.com/Keenan-Wood/scc-kit@v<version>`: `INSTALL_SOURCE` in `src/scc_kit/__init__.py`, and the extension's default when `scc.installSource` is empty. Installs never follow the default branch.
-- **Workflow actions** are pinned to commit SHAs (the tag in a comment); Dependabot proposes updates.
+- **Workflow actions** are pinned to commit SHAs (the tag in a comment); Dependabot proposes updates. Each release also carries `SHA256SUMS` for its files.
+- **The extension's ID** is `local.scc-status`, from the old SCC Status extension it replaced: keeping the ID makes `scc extension install` update that install in place instead of adding a second extension. Its display name is SCC Jobs. It isn't on the Marketplace, so the `local` publisher is never shown to anyone.
 
 ## License
 

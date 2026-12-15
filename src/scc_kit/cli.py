@@ -64,10 +64,13 @@ def stage_dir() -> Path:
 
 def stamp_of(root: Path) -> str | None:
     try:
-        first = (root / ".claude" / "scc.md").read_text(encoding="utf-8").splitlines()[0]
-    except (OSError, IndexError):
+        p = root / ".claude" / "skills" / "scc-jobs" / "SKILL.md"
+        if not p.is_file():
+            p = root / ".claude" / "scc.md"                   # set up by 1.0.x
+        head = "\n".join(p.read_text(encoding="utf-8").splitlines()[:15])
+    except OSError:
         return None
-    m = re.search(r"scc-kit (\S+)", first)
+    m = re.search(r"scc-kit:? \"?(\d[\w.]*)", head)
     return m.group(1) if m else None
 
 
@@ -166,7 +169,7 @@ def _job_script(proj: Project, job: str) -> str:
                 raise jobgen.SpecError(f"{job} makes {len(jobs)} jobs; submit each jobs/NAME.sh")
             w = jobgen.write_job(jobs[0], proj.cfg, proj.root)
         except jobgen.SpecError as e:
-            raise SystemExit(err(str(e)))
+            raise SystemExit(err(str(e))) from None
         print(jobgen.describe(w, proj.root, jobs[0]))
         full = w.script
     try:
@@ -229,7 +232,7 @@ def cmd_config(a: argparse.Namespace) -> int:
             return 0
         width = max(len(k) for k in config.KEYS)
         print(f"SCC kit {__version__} settings (scc config set KEY VALUE [--user]; scc config edit [--user])")
-        for key, k in config.KEYS.items():
+        for key in config.KEYS:
             v = cfg.values[key]
             shown = config.toml_value(v)
             origin = cfg.origins[key]
@@ -258,9 +261,6 @@ def cmd_config(a: argparse.Namespace) -> int:
         except config.ConfigError as e:
             return err(str(e), 2)
         print(f" {a.key} = {config.toml_value(value)}  ({path})")
-        if root is not None and (root / ".claude" / "scc.md").is_file():
-            from . import init
-            init.write_claude_md(root, config.load(root), quiet=True)
         return 0
     if action == "edit":
         if not a.user and root is None:

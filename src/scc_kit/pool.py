@@ -13,8 +13,9 @@ priority order; ``#`` comments and blank lines are skipped.
 - ``kind``: the label its time estimate is kept under (``--est kind=MIN``; ``--kinds``);
 - ``command``: one shell command, run from the project root; outputs go under ``results/``.
 
-**Claims.** A worker claims a unit by creating the folder ``<claims>/<slug>`` (``mkdir`` is
-atomic on the SCC's shared filesystem: one worker wins) with ``owner.json``; on exit 0 it
+**Claims.** A worker claims a unit by creating the folder ``<claims>/<slug>`` and, exclusively
+(O_EXCL, atomic on NFS even when a request is retransmitted), its ``owner.json``: the worker
+that creates owner.json owns the claim; on exit 0 it
 writes ``done.json`` there. A nonzero exit writes ``<slug>.fail<N>.json`` and releases the
 claim, so another worker retries it; after ``--attempts`` failures the unit is skipped. A
 claim older than ``--stale-hours`` (default: MAX_HRT + 30 min) without ``done.json``
@@ -196,6 +197,24 @@ def release_stale(folder: Path, stale_s: float, done_file: Optional[str] = "done
             print(f"=== stale claim released: {folder}", flush=True)
 
 
+def take(folder: Path, owner: Dict[str, Any]) -> bool:
+    """Own the claim folder: whoever creates its owner.json first (O_EXCL). The mkdir alone
+    can't decide it on NFS, where a retransmitted mkdir may tell its own creator 'exists'."""
+    try:
+        folder.mkdir()
+    except FileExistsError:
+        pass                                    # someone's claim, or ours on a retransmit
+    try:
+        fd = os.open(str(folder / "owner.json"), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    except FileExistsError:
+        return False
+    except FileNotFoundError:                   # renamed away as stale meanwhile
+        return False
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(owner))
+    return True
+
+
 def check_key(key: str) -> None:
     """A claim key names one folder directly under the claims folder: never '', '.' or '..'."""
     if not re.fullmatch(r"[A-Za-z0-9._-]+", key) or key in (".", ".."):
@@ -216,12 +235,7 @@ def claim(claims: Path, key: str, stale_hours: Optional[float] = None,
     folder = claims / key
     stale = default_stale_hours() if stale_hours is None else stale_hours
     release_stale(folder, stale * 3600, done_file=None)  # pieces keep no done.json
-    try:
-        folder.mkdir()
-    except FileExistsError:
-        return False
-    (folder / "owner.json").write_text(json.dumps(who(device)), encoding="utf-8")
-    return True
+    return take(folder, who(device))
 
 
 def release(claims: Path, key: str) -> None:
@@ -241,19 +255,47 @@ class Queue:
         self.claims = claims
         self.attempts = attempts
         self.stale_s = stale_hours * 3600
+        self._snap = None  # type: Optional[Tuple[set, Dict[str, int], Dict[str, int]]]
+
+    def refresh(self) -> None:
+        """List the claims folder once for a pass over the units (one directory read instead
+        of a glob per unit on the shared filesystem); clear() goes back to live checks."""
+        try:
+            names = set(os.listdir(str(self.claims)))
+        except OSError:
+            names = set()
+        fails = {}  # type: Dict[str, int]
+        stops = {}  # type: Dict[str, int]
+        for n in names:
+            m = re.match(r"(.+)\.(fail|stopped)\d+\.json$", n)
+            if m:
+                d = fails if m.group(2) == "fail" else stops
+                d[m.group(1)] = d.get(m.group(1), 0) + 1
+        self._snap = (names, fails, stops)
+
+    def clear(self) -> None:
+        self._snap = None
 
     def done(self, unit: Unit) -> bool:
+        if self._snap is not None and unit.slug not in self._snap[0]:
+            return False
         return (self.claims / unit.slug / "done.json").is_file()
 
     def failures(self, unit: Unit) -> int:
+        if self._snap is not None:
+            return self._snap[1].get(unit.slug, 0)
         return len(list(self.claims.glob(f"{unit.slug}.fail*.json")))
 
     def stops(self, unit: Unit) -> int:
+        if self._snap is not None:
+            return self._snap[2].get(unit.slug, 0)
         return len(list(self.claims.glob(f"{unit.slug}.stopped*.json")))
 
     def stopped_in_job(self, unit: Unit, job: str) -> bool:
         """Whether the unit stopped at a deadline in job ``job``: another worker of the same
         job is just as near its own deadline, so the unit waits for the resubmit."""
+        if self._snap is not None and not self._snap[2].get(unit.slug):
+            return False
         for path in self.claims.glob(f"{unit.slug}.stopped*.json"):
             try:
                 if str(json.loads(path.read_text(encoding="utf-8")).get("job")) == job:
@@ -271,12 +313,7 @@ class Queue:
             return False
         self.claims.mkdir(parents=True, exist_ok=True)
         release_stale(self.claims / unit.slug, self.stale_s)
-        try:
-            (self.claims / unit.slug).mkdir()
-        except FileExistsError:
-            return False
-        (self.claims / unit.slug / "owner.json").write_text(json.dumps(owner), encoding="utf-8")
-        return True
+        return take(self.claims / unit.slug, owner)
 
     def finish(self, unit: Unit, owner: Dict[str, Any], code: int, seconds: float,
                stopped: bool) -> None:
@@ -354,15 +391,23 @@ class Worker:
             if self.stopped:
                 self.stop_reason = "a unit stopped at the deadline"
                 return None
-            for unit in self.units:
-                if unit.slug in self.failed or self.queue.stopped_in_job(unit, owner["job"]):
-                    continue
-                if self.minutes() + self.estimate(unit.kind) > self.budget:
-                    if not self.queue.done(unit):
-                        self.stop_reason = "budget"
-                    continue
-                if self.queue.claim(unit, owner):
-                    return unit
+            self.queue.refresh()             # one listing of the claims for this pass
+            try:
+                for unit in self.units:
+                    if unit.slug in self.failed or self.queue.stopped_in_job(unit, owner["job"]):
+                        continue
+                    if self.minutes() + self.estimate(unit.kind) > self.budget:
+                        if not self.queue.done(unit):
+                            self.stop_reason = "budget"
+                        continue
+                    if self.queue.done(unit) or self.queue.failures(unit) >= self.queue.attempts:
+                        continue
+                    self.queue.clear()       # the claim itself checks live
+                    if self.queue.claim(unit, owner):
+                        return unit
+                    self.queue.refresh()
+            finally:
+                self.queue.clear()
         return None
 
     def run_slot(self, slot: int) -> None:

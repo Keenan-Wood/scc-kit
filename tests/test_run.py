@@ -40,14 +40,23 @@ def runner(tmp_path, *args, env=None):
 def test_file_target_saves_return_value(tmp_path):
     r = runner(tmp_path, "--job", "sweep", "--call", "7", "src/model.py:run_case", '{"phi": 0.1, "seed": 3}')
     assert r.returncode == 0, r.stderr
-    saved = json.loads((tmp_path / "results" / ".runs" / "sweep" / "7.json").read_text())
-    assert saved == {"phi": 0.1, "seed": 3, "out": None}
+    files = list((tmp_path / "results" / ".runs" / "sweep").glob("*.json"))
+    assert len(files) == 1
+    saved = json.loads(files[0].read_text())
+    assert saved["value"] == {"phi": 0.1, "seed": 3, "out": None} and saved["call"] == "7"
+    assert saved["target"] == "src/model.py:run_case" and saved["args"] == {"phi": 0.1, "seed": 3}
+    # the same call (whatever its number after an edit) writes the same file; another call another
+    runner(tmp_path, "--job", "sweep", "--call", "3", "src/model.py:run_case", '{"seed": 3, "phi": 0.1}')
+    assert len(list((tmp_path / "results" / ".runs" / "sweep").glob("*.json"))) == 1
+    runner(tmp_path, "--job", "sweep", "--call", "7", "src/model.py:run_case", '{"phi": 0.2, "seed": 3}')
+    assert len(list((tmp_path / "results" / ".runs" / "sweep").glob("*.json"))) == 2
 
 
 def test_module_target_positional(tmp_path):
     r = runner(tmp_path, "--job", "j", "--call", "1", "pkg.mod:f", "[5, 3]")
     assert r.returncode == 0, r.stderr
-    assert json.loads((tmp_path / "results" / ".runs" / "j" / "1.json").read_text()) == 15
+    [f] = (tmp_path / "results" / ".runs" / "j").glob("*.json")
+    assert json.loads(f.read_text())["value"] == 15
 
 
 def test_exception_exit_1_and_traceback(tmp_path):
@@ -85,3 +94,12 @@ def test_systemexit_message_is_printed(tmp_path):
     r = subprocess.run([sys.executable, "-I", str(script), "pkg.mod:bail", "{}"], cwd=tmp_path,
                        capture_output=True, text=True)
     assert r.returncode == 1 and "input file missing" in r.stderr
+
+
+def test_src_layout_module_target(tmp_path):
+    """R-8: module:function under src/ (accepted by the local check) also works in jobs."""
+    (tmp_path / "src" / "mypkg").mkdir(parents=True)
+    (tmp_path / "src" / "mypkg" / "__init__.py").write_text("")
+    (tmp_path / "src" / "mypkg" / "core.py").write_text("def g(x):\n    return x + 1\n")
+    r = runner(tmp_path, "--job", "s", "mypkg.core:g", "[1]")
+    assert r.returncode == 0, r.stderr

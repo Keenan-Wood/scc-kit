@@ -2,7 +2,7 @@
 
 The VS Code front end of **scc-kit** (the `scc` command, installed in WSL). It shows the local job record (`.scc/jobs.json`) in the status bar, and runs `scc` for everything else: **SCC: New Job…**, **SCC: Submit Job Script** (Ctrl+Alt+S in `jobs/*.sh` and `jobs/*.py`, or the cloud button there), **Open Session**, **Refresh Queue**, **Fetch Results**, **Cancel Job…**, **Open/Show Settings**, **Set Up Project**, **Check Setup**. The same commands appear under **Tasks: Run Task → scc**; no `.vscode/tasks.json` is needed. The extension itself never writes the record or contacts the SCC.
 
-It works in folders opened in Windows (it runs `scc` through `wsl.exe` and keeps WSL running while needed) or through WSL. It activates in projects with `scc.toml` or `[tool.scc]` in `pyproject.toml`; in an old-style project (`tools/scc.conf`) it offers to migrate it with `scc init`. If `scc` can't be found, it offers to install it; `scc.cliPath` names it explicitly. The **Get started with SCC Jobs** walkthrough covers the setup.
+It works in folders opened in Windows (it runs `scc` through `wsl.exe` and keeps WSL running while needed) or through WSL. It activates in projects with `scc.toml` or `[tool.scc]` in `pyproject.toml` (other Python projects get only **SCC: Set Up Project**; nothing runs in WSL), not in Remote-SSH, Dev Container or Codespaces windows; in an old-style project (`tools/scc.conf`) it offers to migrate it with `scc init`. If `scc` can't be found, it offers to install it; `scc.cliPath` names it explicitly. The **Get started with SCC Jobs** walkthrough covers the setup.
 
 ## Status bar
 
@@ -10,25 +10,30 @@ The status bar shows the first state that applies:
 
 | Shows | Meaning |
 |---|---|
-| `$(error) sweep 2 failed` (red) | Tasks failed, or a job is in an error state (`Eqw`). The red clears once you open the job list. |
+| `$(error) sweep 2 failed · Eqw` (red) | Tasks failed, and/or a job is in an error state in the queue (`Eqw`, shown next to any failures). Failures clear once you open the job list; an error state stays until the job is fixed or deleted. |
 | `$(debug-pause) sweep 2 stopped · resubmit` (amber) | Tasks saved their work and stopped before the time limit (exit 3, `RESUME_EXIT`); resubmit the job to continue. Clears once you open the job list. |
 | `$(lock) sweep 12/40 · log in` (amber) | Jobs are active, but the SCC session is closed, so polling and fetching are paused. |
 | `$(server-process) sweep 12/40 · ~18m` | Running: tasks done out of total, and the estimated time left. Shows "overdue" after the expected end. |
 | `$(clock) sweep queued` | Waiting in the queue. |
-| `$(cloud-download) sweep done · fetching` | Finished; results are being fetched. |
+| `$(cloud-download) sweep done · fetching` | Finished; results are being fetched. Without a running watcher it reads `done · not fetched` (amber): start the watcher or run Fetch Results. |
 | `$(pass) sweep 40 ok` | Finished and fetched. Clears once you open the job list. |
+| `$(circle-slash) sweep cancelled` | Deleted with qdel (by **Cancel Job…**); shown as cancelled, not failed. |
 | `$(server)` | Nothing to report. Click it for the job list and actions. |
 
-With several jobs, the name becomes "N jobs" and the counts are summed. A trailing `$(debug-disconnect)` means jobs are active but the watcher isn't running, so nothing polls automatically.
+With several jobs, the name becomes "N jobs" and the counts are summed. A trailing `$(debug-disconnect)` means jobs are active (or finished but not fetched yet) but the watcher isn't running, so nothing polls or fetches automatically.
 
 **Hover** to see each job's progress bar, times, cores and GPUs, and its SUMMARY line, plus recent results, the watcher's next poll, and buttons for Jobs, Open session, Refresh and Dashboard.
 
 **Click** to open the job list. Choose a job to open its log; for arrays you pick a task log, with failed tasks listed first, then stopped ones. The list also has these actions:
 - Open session (password + Duo)
 - Start watching jobs
+- New job… (the wizard)
 - Refresh queue (contacts the SCC)
 - Open dashboard
 - Job status
+- Settings… (this project, or your defaults)
+
+Each active job has a $(circle-slash) button to cancel it: a dialog shows what qdel stops, with **Delete job (qdel)** and **Keep job**. Failures and anything the extension couldn't run are logged in the **SCC Jobs** output channel.
 
 ## Notifications
 

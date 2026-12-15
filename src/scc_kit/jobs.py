@@ -66,9 +66,14 @@ except ImportError:                 # Windows Python: only the read-only command
     fcntl = None
 
 try:
+    from ._common import OMP_CORES as _OMP_CORES
+    from ._common import hms, hrt_seconds, in_wsl
     from ._io import atomic_write
 except ImportError:                 # run as a plain script, next to _io.py
-    from _io import atomic_write    # type: ignore[no-redef]
+    from _io import atomic_write  # type: ignore[no-redef]
+
+    from _common import OMP_CORES as _OMP_CORES  # type: ignore[no-redef]
+    from _common import hms, hrt_seconds, in_wsl  # type: ignore[no-redef]
 
 ROOT = Path(os.environ.get("SCC_ROOT") or os.getcwd()).resolve()
 STATE = Path(os.environ.get("SCC_JOBS_FILE", ROOT / ".scc" / "jobs.json"))
@@ -79,6 +84,9 @@ HEARTBEAT = STATE.with_name("watch.heartbeat")
 DASHBOARD = STATE.with_name("dashboard.html")
 STATUS_TXT = STATE.with_name("status.txt")
 BACKUP = STATE.with_name(STATE.name + ".bak")   # the last record that read correctly
+ARCHIVE = STATE.with_name("jobs-archive.jsonl")  # finished jobs older than ARCHIVE_DAYS, one per line
+ARCHIVE_DAYS = 30
+DERIVED_EVERY = 300             # s: the dashboard and status.txt are rewritten at least this often
 DASH_TEMPLATE = Path(__file__).resolve().parent / "data" / "engine" / "scc-dashboard.html"
 DASH_KEEP = 3 * 86400           # finished (and fetched) jobs stay on the dashboard this long
 FINAL_TASK_STATES = {"ended", "ok", "failed", "stopped"}
@@ -97,21 +105,9 @@ RUNNING_STATES = {"r", "t", "Rr", "Rt"}
 def secs(s):
     """'H:MM:SS', 'MM:SS' or seconds -> int seconds (None if unreadable)."""
     try:
-        parts = [int(p) for p in str(s).strip().split(":")]
+        return hrt_seconds(s)
     except ValueError:
         return None
-    if len(parts) == 1:
-        return parts[0]
-    if len(parts) == 2:
-        return parts[0] * 60 + parts[1]
-    if len(parts) == 3:
-        return parts[0] * 3600 + parts[1] * 60 + parts[2]
-    return None
-
-
-def hms(n):
-    n = int(round(n))
-    return f"{n // 3600}:{n % 3600 // 60:02d}:{n % 60:02d}"
 
 
 def fmt_t(t):
@@ -138,7 +134,7 @@ def scc_zone():
     return _zone(conf("SCC_TZ", "America/New_York"))
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _zone(name):
     try:
         from zoneinfo import ZoneInfo
@@ -295,11 +291,55 @@ def poll_settings():
     return max(30.0, num("QUEUE_POLL_SEC", 60)) * SCALE, num("LONG_POLL_MIN", 15) * 60 * SCALE
 
 
+_derived = {"mtime": None, "at": 0.0}
+
+
 def beat():
-    """Record that the watcher is alive (read by watcher_running on Windows)."""
+    """Record that the watcher is alive (read by watcher_running on Windows). The dashboard and
+    status.txt are rewritten only when the record changed, or every DERIVED_EVERY seconds for
+    their relative times: a project in a synced folder (Dropbox) isn't re-synced every tick."""
     atomic_write(HEARTBEAT, f"{time.time()}\n", durable=False)
-    write_dashboard()
-    write_status()
+    try:
+        mtime = STATE.stat().st_mtime
+    except OSError:
+        mtime = None
+    now = time.time()
+    if mtime != _derived["mtime"] or now - _derived["at"] >= DERIVED_EVERY:
+        _derived.update(mtime=mtime, at=now)
+        write_dashboard()
+        write_status()
+
+
+def archive_old(st, now):
+    """Move jobs finished, fetched and accounted for more than ARCHIVE_DAYS ago to
+    jobs-archive.jsonl, so the record (read every 30 s) stays small. Under the record's lock."""
+    old = [jid for jid, j in st["jobs"].items()
+           if j["state"] == "finished" and j.get("fetched_at") and not j.get("acct_pending")
+           and now - (j.get("finished_at") or now) > ARCHIVE_DAYS * 86400]
+    if not old:
+        return
+    with open(ARCHIVE, "a", encoding="utf-8") as f:
+        for jid in old:
+            f.write(json.dumps(st["jobs"][jid], separators=(",", ":")) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    for jid in old:
+        del st["jobs"][jid]
+
+
+def archived_jobs():
+    """The archived jobs (newest last); unreadable lines are skipped."""
+    out = []
+    try:
+        lines = ARCHIVE.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
 
 
 def watcher_running():
@@ -506,7 +546,7 @@ def parse_qacct(text):
 
 
 # ---------------------------------------------------------------- usage and advice
-OMP_CORES = [*range(1, 29), 32, 36]          # what '-pe omp N' accepts (as config.OMP_CORES)
+OMP_CORES = sorted(_OMP_CORES)
 
 
 def human_bytes(n):
@@ -647,6 +687,7 @@ def cmd_update(a):
     now = time.time()
     unfetched = []
     with state_rw() as st:
+        archive_old(st, now)
         st["last_checked"] = now
         st["session_closed"] = None              # qstat output came through ssh: session open
         for jid, j in st["jobs"].items():
@@ -687,8 +728,8 @@ def cmd_update(a):
                 for rec in j.get("tasks", {}).values():
                     if rec.get("state") not in FINAL_TASK_STATES:
                         rec["state"], rec["ended_by"] = "ended", now
-            if j["state"] == "finished" and not j["fetched_at"]:
-                unfetched.append(jid)
+            if j["state"] == "finished" and (not j["fetched_at"] or j.get("acct_pending")):
+                unfetched.append(jid)            # to fetch, or to ask qacct again (D-8)
     print(" ".join(unfetched))
 
 
@@ -707,7 +748,8 @@ def cmd_acct(a):
                 stop = sum(1 for r in info["tasks"].values() if r["state"] == "stopped")
                 ok = len(info["tasks"]) - bad - stop
                 j["acct"] = {"ok": ok, "failed": bad, "stopped": stop, "at": now}
-                j.pop("acct_error", None)
+                for k in ("acct_error", "acct_pending", "acct_tries"):
+                    j.pop(k, None)
                 j["usage"] = usage(j)
                 j["advice"] = advice(j, j["usage"])
                 more = f", {stop} stopped (resubmit to continue)" if stop else ""
@@ -717,8 +759,17 @@ def cmd_acct(a):
                 for tip in j["advice"]:
                     print(f"   -> {tip}")
             else:
-                j["acct_error"] = info["error"] or "no accounting record"
-                print(f" {jid}: no accounting record ({j['acct_error']})")
+                # SGE writes the record when the job ends; on a shared filesystem it can lag
+                # behind qstat, so ask again at the next checks before giving up (review D-8)
+                j["acct_tries"] = j.get("acct_tries", 0) + 1
+                why = info["error"] or "no accounting record"
+                if j["acct_tries"] < ACCT_TRIES:
+                    j["acct_pending"] = True
+                    print(f" {jid}: no accounting record yet ({why}); asked again at the next check")
+                else:
+                    j.pop("acct_pending", None)
+                    j["acct_error"] = why
+                    print(f" {jid}: no accounting record ({why})")
 
 
 def cmd_active(a):
@@ -842,7 +893,9 @@ def waiting(j):
 
 
 POLL_REASONS = {"queue": "a job is waiting to start", "end": "a job may finish soon",
-                "long": "routine check", "cancel": "a cancelled job is leaving"}
+                "long": "routine check", "cancel": "a cancelled job is leaving",
+                "acct": "a finished job's accounting record isn't written yet"}
+ACCT_TRIES = 3                  # qacct is asked this many times before "no accounting record"
 
 
 def next_poll(st, now):
@@ -853,9 +906,11 @@ def next_poll(st, now):
     LEAD before the earliest expected end; every LONG_POLL_MIN. All are counted from the
     last automatic poll. A closed SSH session slows every rate to 5 min."""
     active = [j for j in st["jobs"].values() if j["state"] != "finished"]
-    if not active:
-        return None, None
     last = st.get("last_auto_poll") or 0
+    if not active:
+        if any(j.get("acct_pending") for j in st["jobs"].values()):   # ask qacct again shortly
+            return max(last + MIN_INTERVAL, now), "acct"
+        return None, None
     queue_s, long_s = poll_settings()
     end = min(j["expected_end"] for j in active) - LEAD
     options = [(max(end, last + MIN_INTERVAL), "end")]
@@ -913,7 +968,7 @@ def dashboard_data(st, now):
     return {"project": ROOT.name, "generated": now, "last_checked": st.get("last_checked"),
             "session_closed": st.get("session_closed"),
             "heartbeat": hb, "heartbeat_max": HEARTBEAT_MAX, "next_due": next_due(st, now),
-            "poll": dict(zip(("queue_s", "long_s"), (x / SCALE for x in poll_settings()))),
+            "poll": dict(zip(("queue_s", "long_s"), (x / SCALE for x in poll_settings()), strict=True)),
             "jobs": jobs}
 
 
@@ -938,11 +993,7 @@ def open_file(p):
     if os.name == "nt":
         os.startfile(p)                                    # noqa: S606 (Windows only)
         return
-    try:
-        wsl = "microsoft" in Path("/proc/sys/kernel/osrelease").read_text().lower()
-    except OSError:
-        wsl = False
-    if wsl:                      # hand the file to Windows' default browser
+    if in_wsl():                      # hand the file to Windows' default browser
         win = subprocess.run(["wslpath", "-w", str(p)], capture_output=True, text=True).stdout.strip()
         subprocess.run(["explorer.exe", win], capture_output=True)   # exits 1 even on success
         return
@@ -1005,11 +1056,28 @@ def cmd_watch(a):
         f"every {MIN_INTERVAL:.0f} s from {LEAD:.0f} s before an expected end, "
         f"else every {long_s:.0f} s)")
     try:
-        watch_loop()
+        while True:
+            watch_loop()
+            # A submit between "nothing left" and releasing the lock saw a watcher running and
+            # started none: look once more after letting go, and carry on if a job arrived (R-3).
+            fcntl.flock(lk, fcntl.LOCK_UN)
+            if not has_work(load()):
+                break
+            try:
+                fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                break                       # another watcher took over
+            log("a job arrived while the watcher was stopping; carrying on")
     finally:
         with contextlib.suppress(OSError):
             HEARTBEAT.unlink()
         write_dashboard()                  # shows the watcher as stopped right away
+
+
+def has_work(st):
+    """Anything the watcher is still needed for: active, unfetched or awaiting accounting."""
+    return any(j["state"] != "finished" or not j.get("fetched_at") or j.get("acct_pending")
+               for j in st["jobs"].values())
 
 
 def snapshot(st):
@@ -1046,7 +1114,8 @@ def watch_loop():
         active = [j for j in st["jobs"].values() if j["state"] != "finished"]
         unfetched = [j["id"] for j in st["jobs"].values()
                      if j["state"] == "finished" and not j["fetched_at"]]
-        if not active and not unfetched:
+        pending = [j["id"] for j in st["jobs"].values() if j.get("acct_pending")]
+        if not active and not unfetched and not pending:
             log("no jobs left to track; watcher exiting")
             return
 
@@ -1068,7 +1137,8 @@ def watch_loop():
         if why != rate and why is not None:          # e.g. "polling every 60 s: a job is waiting to start"
             queue_s, long_s = poll_settings()
             every = {"queue": f"every {queue_s:.0f} s", "end": f"every {MIN_INTERVAL / 60:.0f} min",
-                     "long": f"every {long_s / 60:.0f} min", "cancel": "once more shortly"}[why]
+                     "long": f"every {long_s / 60:.0f} min", "cancel": "once more shortly",
+                     "acct": f"in {MIN_INTERVAL / 60:.0f} min"}[why]
             log(f"polling {every}: {POLL_REASONS[why]}")
             rate = why
         if due is not None and now >= due:

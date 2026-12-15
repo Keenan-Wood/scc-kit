@@ -1,8 +1,8 @@
 """`scc init`: set up, upgrade or migrate a project (safe to run again at any time).
 
 Writes only what the project needs: its settings (scc.toml or [tool.scc] in pyproject.toml),
-.sccignore, .claude/scc.md and a one-sentence pointer to it in CLAUDE.md, Claude Code
-permissions, and .gitignore entries. A project set up by the old scc-install is migrated:
+.sccignore, the scc-jobs skill (.claude/skills/scc-jobs/) and a one-sentence pointer to it in
+CLAUDE.md, the guard hook and Claude Code permissions, and .gitignore entries. A project set up by the old scc-install is migrated:
 tools/scc.conf becomes settings, the old kit files move to .scc/old-kit/, the kit's tasks
 leave .vscode/tasks.json.
 """
@@ -37,10 +37,9 @@ LEGACY_KEYS = {
     "UPLOAD_WARN_MB": "upload_warn_mb", "QUEUE_POLL_SEC": "polling.queue_sec",
     "LONG_POLL_MIN": "polling.long_min", "RESUME_EXIT": "resume_exit", "FETCH_DIRS": "fetch_dirs",
 }
-POINTER = ("SCC batch jobs: before writing, checking or discussing cluster jobs, read `.claude/scc.md` for "
-           "this project's SCC kit (capabilities, guidelines and rules); never run commands that contact "
-           "the SCC or change the job record (ssh, rsync, qsub, qdel, `scc submit` and the others "
-           "scc.md lists): suggest them to the user instead.")
+POINTER = ("SCC batch jobs: use the scc-jobs skill (`.claude/skills/scc-jobs/`) to write, check or "
+           "discuss cluster jobs; never run commands that contact the SCC or change the job record (ssh, "
+           "rsync, qsub, qdel, `scc submit` and the others the skill lists): suggest them to the user instead.")
 GUARD = ".claude/hooks/scc-guard.sh"
 SECTION = "## SCC batch jobs"
 HEARTBEAT_MAX = 120
@@ -105,13 +104,30 @@ def restricted_problem(cfg) -> str | None:
     if not str(cfg["remote_dir"]).startswith("/restricted/"):
         return None
     alias = cfg["host"]
-    hostname = ssh_hosts().get(alias, {}).get("hostname", alias).lower()
+    hostname = ssh_effective(alias).get("hostname", alias).lower()
     if hostname in (RESTRICTED_LOGIN, RESTRICTED_LOGIN.split(".")[0]):
         return None
     return (f"remote_dir {cfg['remote_dir']} is under /restricted/, which BU makes reachable only through "
             f"{RESTRICTED_LOGIN}, but host '{alias}' connects to {hostname}. Use a Host block with "
             f"HostName {RESTRICTED_LOGIN} (scc config set host ALIAS), or a /projectnb/ folder for "
             "Public and Internal data")
+
+
+SSH_CONFIG = "~/.ssh/config"
+
+
+def _ssh_option(line: str) -> tuple[str, str] | None:
+    """'Keyword value', 'Keyword=value' or 'Keyword = "value"' -> (keyword lower-cased, value)."""
+    s = line.strip()
+    if not s or s.startswith("#"):
+        return None
+    m = re.match(r"^([A-Za-z][A-Za-z0-9]*)\s*(?:=\s*|\s+)(.*)$", s)
+    if not m:
+        return None
+    v = m.group(2).strip()
+    if len(v) >= 2 and v[0] == v[-1] == '"':
+        v = v[1:-1]
+    return m.group(1).lower(), v
 
 
 def _ssh_config_lines(path: Path, depth: int = 0) -> list[str]:
@@ -122,9 +138,9 @@ def _ssh_config_lines(path: Path, depth: int = 0) -> list[str]:
         return []
     out: list[str] = []
     for line in lines:
-        parts = line.strip().split(None, 1)
-        if depth < 4 and len(parts) == 2 and parts[0].lower() == "include":
-            for pat in parts[1].split():
+        opt = _ssh_option(line)
+        if depth < 4 and opt and opt[0] == "include":
+            for pat in opt[1].split():
                 pat = os.path.expanduser(pat)
                 base = Path(pat) if os.path.isabs(pat) else Path("~/.ssh").expanduser() / pat
                 for inc in sorted(base.parent.glob(base.name)):
@@ -134,25 +150,65 @@ def _ssh_config_lines(path: Path, depth: int = 0) -> list[str]:
     return out
 
 
-def ssh_hosts() -> dict[str, dict]:
-    """Host blocks of ~/.ssh/config (and its Includes): {alias: {hostname, user, ...}}."""
-    hosts: dict[str, dict] = {}
-    cur: list[str] = []
-    for line in _ssh_config_lines(Path("~/.ssh/config").expanduser()):
-        parts = line.strip().split(None, 1)
-        if len(parts) < 2 or parts[0].startswith("#"):
+def _ssh_blocks() -> list[tuple[list[str], dict]]:
+    """[(Host patterns, options)] in file order; Match blocks are skipped (ssh -G handles them)."""
+    blocks: list[tuple[list[str], dict]] = [([], {})]          # options before any Host: all hosts
+    blocks[0][0].append("*")
+    for line in _ssh_config_lines(Path(SSH_CONFIG).expanduser()):
+        opt = _ssh_option(line)
+        if not opt:
             continue
-        k, v = parts[0].lower(), parts[1].strip()
+        k, v = opt
         if k == "host":
-            cur = v.split()
-            for h in cur:
-                hosts.setdefault(h, {})
+            blocks.append((v.split(), {}))
         elif k == "match":
-            cur = []
+            blocks.append(([], {}))
         else:
-            for h in cur:
-                hosts[h].setdefault(k, v)
-    return hosts
+            blocks[-1][1].setdefault(k, v)                     # first value wins, as in ssh
+    return blocks
+
+
+def ssh_hosts() -> dict[str, dict]:
+    """Named Host blocks of ~/.ssh/config (and its Includes): {alias: {hostname, user, ...}},
+    each with what it inherits from matching blocks (e.g. Host *), first value winning."""
+    blocks = _ssh_blocks()
+    aliases = [h for pats, _ in blocks for h in pats if h != "*" and not any(c in h for c in "*?!")]
+    return {a: _effective_from_blocks(a, blocks) for a in dict.fromkeys(aliases)}
+
+
+def _effective_from_blocks(alias: str, blocks) -> dict:
+    import fnmatch
+    out: dict = {}
+    for pats, opts in blocks:
+        neg = [p[1:] for p in pats if p.startswith("!")]
+        pos = [p for p in pats if not p.startswith("!")]
+        if any(fnmatch.fnmatchcase(alias, p) for p in neg) or not any(fnmatch.fnmatchcase(alias, p) for p in pos):
+            continue
+        for k, v in opts.items():
+            out.setdefault(k, v)
+    return out
+
+
+def ssh_effective(alias: str) -> dict:
+    """The options ssh would use for ALIAS: `ssh -G` (it evaluates Host, Match and Include and
+    connects to nothing), else the blocks above. SCC_SSH_G=0 turns ssh -G off (the tests do:
+    ssh reads the real user's config whatever $HOME says)."""
+    cfg = Path(SSH_CONFIG).expanduser()
+    if os.environ.get("SCC_SSH_G", "1") != "0" and shutil.which("ssh"):
+        import subprocess
+        cmd = ["ssh", "-G", *(["-F", str(cfg)] if cfg.is_file() else []), alias]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            r = None
+        if r is not None and r.returncode == 0 and r.stdout.strip():
+            out: dict = {}
+            for line in r.stdout.splitlines():
+                k, _, v = line.partition(" ")
+                if k:
+                    out.setdefault(k.lower(), v.strip())
+            return out
+    return _effective_from_blocks(alias, _ssh_blocks())
 
 
 def resolve_host(value: str) -> tuple[str, str | None]:
@@ -237,32 +293,48 @@ def merge_values(path: Path, prefix: str, values: dict, overwrite: bool = False)
 
 
 # ---------------------------------------------------------------- Claude files
-def write_claude_md(root: Path, cfg: config.Config, quiet: bool = False) -> str:
-    v = cfg.values
-    text = (DATA / "scc.md").read_text(encoding="utf-8")
-    subs = {"VERSION": __version__, "PROJECT": v["project"] or "(not set: scc config set --user project LAB)",
-            "MAX_HRT": v["limits.max_hrt"], "MAX_TC": str(v["limits.max_tc"]), "MAX_CORES": str(v["limits.max_cores"]),
-            "MAX_GPUS": str(v["limits.max_gpus"]), "SHARED": str(v["limits.shared_gpus"]),
-            "CPG": str(v["limits.max_cores_per_gpu"]),
-            "BUYIN": "jobs must request `-l buyin`" if v["require_buyin"] else "`-l buyin` optional",
-            "BUYIN_RULE": ", and `-l buyin`" if v["require_buyin"] else ""}
-    for k, s in subs.items():
-        text = text.replace(f"@@{k}@@", s)
-    p = root / ".claude" / "scc.md"
-    old = p.read_text(encoding="utf-8") if p.is_file() else None
-    if old == text:
-        status = "unchanged"
-    else:
-        config.write_text(p, text)
-        status = "added" if old is None else "updated"
+SKILL = ".claude/skills/scc-jobs"
+SKILL_SRC = Path(__file__).resolve().parent / "data" / "skill" / "scc-jobs"
+
+
+def write_skill(root: Path, quiet: bool = False) -> str:
+    """.claude/skills/scc-jobs/: the kit's Claude Code skill (how to write, check and size jobs).
+    Kit-owned: replaced on every `scc init` (stamped with the version), files it no longer
+    ships are removed. It replaces the old .claude/scc.md, which is removed."""
+    dest = root / SKILL
+    want = {}
+    for f in sorted(SKILL_SRC.rglob("*")):
+        if f.is_file() and "__pycache__" not in f.parts:
+            want[f.relative_to(SKILL_SRC).as_posix()] = f.read_text(encoding="utf-8").replace("@@VERSION@@", __version__)
+    existed = (dest / "SKILL.md").is_file()
+    changed = 0
+    for rel, text in want.items():
+        p = dest / rel
+        if not p.is_file() or p.read_text(encoding="utf-8") != text:
+            config.write_text(p, text)
+            changed += 1
+    if dest.is_dir():
+        for p in sorted(dest.rglob("*"), reverse=True):
+            rel = p.relative_to(dest).as_posix()
+            if p.is_file() and rel not in want:
+                p.unlink()
+                changed += 1
+            elif p.is_dir() and not any(p.iterdir()):
+                p.rmdir()
+    status = "unchanged" if not changed else "updated" if existed else "added"
+    old = root / ".claude" / "scc.md"
+    if old.is_file():
+        old.unlink()
+        if not quiet:
+            note(".claude/scc.md", "removed (replaced by the scc-jobs skill)")
     if not quiet:
-        note(".claude/scc.md", status)
+        note(SKILL + "/", status)
     return status
 
 
 def write_guard(root: Path, quiet: bool = False) -> str:
     """.claude/hooks/scc-guard.sh: the PreToolUse hook that blocks SCC-contacting commands
-    (registered by write_settings); replaced on every `scc init`, like scc.md."""
+    (registered by write_settings); replaced on every `scc init`, like the skill."""
     text = (DATA / "scc-guard.sh").read_text(encoding="utf-8").replace("@@VERSION@@", __version__)
     p = root / GUARD
     old = p.read_text(encoding="utf-8") if p.is_file() else None
@@ -283,7 +355,7 @@ def write_claude_pointer(root: Path) -> None:
     block = f"{SECTION}\n\n{POINTER}\n"
     if not p.is_file():
         config.write_text(p, block)
-        note("CLAUDE.md", "added (one line: points to .claude/scc.md)")
+        note("CLAUDE.md", "added (one line: points to the scc-jobs skill)")
         return
     text = p.read_text(encoding="utf-8")
     m = re.search(rf"^{re.escape(SECTION)}[ \t]*$", text, re.M)
@@ -297,13 +369,13 @@ def write_claude_pointer(root: Path) -> None:
         after = text[end:]
         new = text[:m.start()] + block + ("\n" + after if after else "")
         config.write_text(p, new)
-        note("CLAUDE.md", f"SCC section replaced by a pointer to .claude/scc.md (old: {backup})")
+        note("CLAUDE.md", f"SCC section replaced by a pointer to the scc-jobs skill (old: {backup})")
         return
-    if ".claude/scc.md" in text:
+    if ".claude/skills/scc-jobs" in text:
         note("CLAUDE.md", "unchanged")
         return
     config.write_text(p, text.rstrip("\n") + "\n\n" + block)
-    note("CLAUDE.md", "pointer to .claude/scc.md appended")
+    note("CLAUDE.md", "pointer to the scc-jobs skill appended")
 
 
 def strip_jsonc(text: str) -> str:
@@ -355,10 +427,17 @@ def dump_json(obj: dict) -> str:
     return json.dumps(obj, indent=2, ensure_ascii=False) + "\n"
 
 
-def write_settings(root: Path) -> None:
+# For a remote_dir under /restricted/ (Confidential data): job outputs and logs may hold it, so
+# Claude Code may not read them (review S-7). A guard rail: Bash could still print them.
+RESTRICTED_DENY = ["Read(./results/**)", "Read(./logs/**)"]
+
+
+def write_settings(root: Path, restricted: bool = False) -> None:
     rel = ".claude/settings.json"
     p = root / rel
     src = json.loads((DATA / "claude-settings.json").read_text(encoding="utf-8"))
+    if restricted:
+        src["permissions"]["deny"] = src["permissions"]["deny"] + RESTRICTED_DENY
     if not p.is_file():
         config.write_text(p, dump_json(src))
         note(rel, "added")
@@ -371,12 +450,14 @@ def write_settings(root: Path) -> None:
     perms = tgt.setdefault("permissions", {})
     removed = added = 0
     moved = set(src["permissions"].get("ask", [])) | set(src["permissions"].get("deny", []))
+    lifted = set() if restricted else set(RESTRICTED_DENY)     # remote_dir no longer restricted
     for key in ("allow", "deny", "ask"):
         cur = perms.get(key)
         if isinstance(cur, list):
             # old kit rules, and rules that are now asked or denied (scc new/preview were allowed)
             keep = [r for r in cur if not (isinstance(r, str) and (OLD_RULE.search(r)
-                                                                    or (key == "allow" and r in moved)))]
+                                                                    or (key == "allow" and r in moved)
+                                                                    or (key == "deny" and r in lifted)))]
             removed += len(cur) - len(keep)
             perms[key] = keep
     for key, rules in src["permissions"].items():
@@ -569,8 +650,7 @@ def run(root: Path, a: argparse.Namespace) -> int:
     rel = ppath.relative_to(root).as_posix() + (f" [{prefix}]" if prefix else "")
     if not existing:
         if "remote_dir" not in proj_vals:
-            hosts = ssh_hosts().get(host, {})
-            user = hosts.get("user") or getpass.getuser()
+            user = ssh_effective(host).get("user") or getpass.getuser()
             lab = cfg_now["project"] or "LAB"
             print(f"\nThis project's settings ({rel}):")
             proj_vals["remote_dir"] = ask("  Folder on the SCC for this project (remote_dir)",
@@ -597,10 +677,10 @@ def run(root: Path, a: argparse.Namespace) -> int:
     if not (root / ".sccignore").is_file():
         config.write_text(root / ".sccignore", (DATA / "sccignore").read_text(encoding="utf-8"))
         note(".sccignore", "added (list the project's large unneeded paths)")
-    write_claude_md(root, cfg)
+    write_skill(root)
     write_guard(root)
     write_claude_pointer(root)
-    write_settings(root)
+    write_settings(root, restricted=str(cfg["remote_dir"]).startswith("/restricted/"))
     if (root / ".git").exists():
         gi = root / ".gitignore"
         text = gi.read_text(encoding="utf-8") if gi.is_file() else ""

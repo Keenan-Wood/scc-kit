@@ -18,11 +18,12 @@
 set -euo pipefail
 : "${SCC_ROOT:?run this through the scc command}" "${SCC_ENGINE:?}" "${SCC_PY:?}"
 cd "$SCC_ROOT"
-# shellcheck source=/dev/null
+# shellcheck source=scc-lib.sh source-path=SCRIPTDIR
 source "$SCC_ENGINE/scc-lib.sh"       # checks, upload rules, preview (local only)
 JOBS=("$SCC_PY" -m scc_kit.jobs)      # the local job record (scc_kit/jobs.py)
 # rsync: -s keeps the remote shell from reading paths (REMOTE_DIR is checked anyway); uploads
 # drop group/world write (a Windows drive reports every file as 0777)
+# shellcheck disable=SC2054  # the comma is part of the --chmod value
 RSYNC_UP=(rsync -azs --chmod=Dgo-w,Fgo-w)
 
 scc_session_ok() { # close a master whose connection died, so the next ssh logs in at once
@@ -31,6 +32,14 @@ scc_session_ok() { # close a master whose connection died, so the next ssh logs 
     </dev/null >/dev/null 2>&1 && return 0
   warn "SCC session not responding (sleep or network change?); closing it - log in again"
   ssh -O exit "$SCC_HOST" 2>/dev/null || ssh -O stop "$SCC_HOST" 2>/dev/null || true
+}
+
+job_digest() { # SCRIPT -> a short hash of the script and the TASKS/UNITS file it reads
+  local s=${1//\\//} f files=()
+  [[ -f $s ]] || return 0
+  files=("$s")
+  for f in $(sed -nE "s/^(TASKS|UNITS)=[\"']?([^\"' #\$]+).*/\\2/p" "$s"); do [[ -f $f ]] && files+=("$f"); done
+  sha256sum "${files[@]}" | sha256sum | cut -c1-16
 }
 
 remote_dir_ok() { # REMOTE_DIR reaches remote commands: only plain path characters, no '..'
@@ -42,7 +51,11 @@ remote_dir_ok() { # REMOTE_DIR reaches remote commands: only plain path characte
 }
 
 fetch_dirs() { # FETCH_DIRS as an array, without glob expansion
-  local IFS=' '; set -f; FETCH=($FETCH_DIRS); set +f
+  local IFS=' '
+  set -f
+  # shellcheck disable=SC2206  # split on purpose; set -f stops globbing
+  FETCH=($FETCH_DIRS)
+  set +f
 }
 
 fetch() { # copy FETCH_DIRS back; fails if any rsync fails (a folder not on the SCC yet is empty)
@@ -168,9 +181,9 @@ case "${1:-}" in
     tmp=$(mktemp)
     set +e; bash "$SCC_ENGINE/scc-preview" "${1:-}" 2>&1 | tee "$tmp"; rc=${PIPESTATUS[0]}; set -e
     if (( rc == 0 )); then
-      "$SCC_PY" - "${1:-}" "$tmp" .scc/submit-check.json <<'PY'
+      "$SCC_PY" - "${1:-}" "$tmp" .scc/submit-check.json "$(job_digest "${1:-}")" <<'PY'
 import json, os, sys, time
-script, out, dst = sys.argv[1:4]
+script, out, dst, digest = sys.argv[1:5]
 keep = (" SUMMARY", " project", " array", " single job", " GPUs", " expected", " upload set",
         " + SCC-INCLUDE", " python env", " pool")
 points, warnings = [], []
@@ -183,6 +196,7 @@ for line in open(out, encoding="utf-8", errors="replace"):
 with open(dst, "w", encoding="utf-8") as f:
     json.dump({"script": script.replace(chr(92), "/"), "at": time.time(),
                "to": os.environ.get("SCC_HOST", "") + ":" + os.environ.get("REMOTE_DIR", ""),
+               "digest": digest,
                "points": points, "warnings": warnings}, f, ensure_ascii=False)
 PY
       echo "→ confirm in the picker at the top of VS Code (or in a terminal: scc submit '${1:-}')"
@@ -193,10 +207,23 @@ esac
 yes=0
 if [[ ${1:-} == --yes ]]; then yes=1; shift; fi   # confirmed already (VS Code picker)
 remote_dir_ok                       # before anything reaches the SCC
+if (( yes )) && [[ -f .scc/submit-check.json ]]; then
+  # what was confirmed is what goes: a script (or its tasks file) edited while the picker was
+  # open must be checked again
+  checked=$("$SCC_PY" -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("script",""), d.get("digest",""))' \
+            .scc/submit-check.json 2>/dev/null || true)
+  if [[ ${checked% *} == "${1//\\//}" && -n ${checked#* } && ${checked#* } != "$(job_digest "${1:-}")" ]]; then
+    die "${1:-} changed after it was checked: check it again (SCC: Submit Job Script); job not submitted"
+  fi
+fi
 prepare_job "${1:-}"                # dies on errors; shows the upload set
+if active=$("${JOBS[@]}" active 2>/dev/null) && [[ -n $active ]]; then
+  # remote_dir is one mirror: tasks that haven't started yet run whatever is there when they do
+  warn "job(s) $(echo $active) of this project haven't finished: their tasks that start after this upload run the code and task files it brings"
+fi
 
 scc_session_ok                      # a dead session would hang the next ssh ~15 min
-echo " current jobs: $(ssh "${SSH_OPTS[@]}" "$SCC_HOST" 'qstat -u $USER | tail -n +3 | wc -l')"
+echo " current jobs: $(ssh "${SSH_OPTS[@]}" "$SCC_HOST" 'qstat -u $USER | awk "NR > 2 { print \$1 }" | sort -u | wc -l')"
 if (( ! yes )); then
   read -rp "Copy project to $SCC_HOST:$REMOTE_DIR and submit? [y/N] " ok < /dev/tty
   [[ $ok == [yY] ]] || die "cancelled"
@@ -221,7 +248,7 @@ if [[ -n $ENV_KEY ]]; then
   envvars="PY_ENV=$(printf %q "$PY_ENV") ENV_PRUNE_DAYS=$(printf %q "$ENV_PRUNE_DAYS")"
   envvars+=" ENV_PLAN=$(printf %q "${ENV_PLAN:-login}") ENV_MODULES=$(printf %q "$ENV_MODULES")"
   envvars+=" PROJECT=$(printf %q "$PROJECT") REQUIRE_BUYIN=$(printf %q "$REQUIRE_BUYIN")"
-  envvars+=" ENV_CORES=$ENV_BUILD_CORES ENV_HRT=$ENV_BUILD_HRT"
+  envvars+=" ENV_CORES=$ENV_BUILD_CORES ENV_HRT=$ENV_BUILD_HRT MAX_HRT=$(printf %q "$MAX_HRT")"
   envline=$(ssh "${SSH_OPTS[@]}" "$SCC_HOST" "cd $(printf %q "$REMOTE_DIR") && $envvars bash -l $(printf %q "$kitdir/scc-env")" | tail -n 1) \
     || die "python env setup failed; job not submitted"
   read -r kind a1 a2 a3 <<< "$envline"
@@ -239,6 +266,7 @@ fi
   || die "unexpected characters in the job's settings ('$qsub_vars'); job not submitted"
 out=$(ssh "${SSH_OPTS[@]}" "$SCC_HOST" "cd $(printf %q "$REMOTE_DIR") && mkdir -p logs && qsub $hold -v $(printf %q "$qsub_vars") $(printf %q "$script")")
 echo "$out"
+rm -f .scc/submit-check.json         # a confirmation is used once
 mkdir -p .scc
 ver=$(git rev-parse --short HEAD 2>/dev/null || echo nogit)
 echo "$(date '+%F %T')  $script  $ver  $out" >> .scc/submissions.log

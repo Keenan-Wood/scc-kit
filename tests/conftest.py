@@ -9,9 +9,9 @@ import pytest
 
 SRC = Path(__file__).resolve().parent.parent / "src"
 LINUX = os.name != "nt" and shutil.which("bash") and shutil.which("rsync")
-# Skipped elsewhere (e.g. Windows Python), but never in CI: there a missing rsync must fail the
-# run, not leave the engine untested behind a green result.
-needs_linux = pytest.mark.skipif(not LINUX and not os.environ.get("CI"),
+# Skipped on Windows Python, and on Linux outside CI when a tool is missing; never on Linux in
+# CI: there a missing rsync must fail the run, not leave the engine untested behind green.
+needs_linux = pytest.mark.skipif(not LINUX and (os.name == "nt" or not os.environ.get("CI")),
                                  reason="needs bash, rsync and fcntl (run the tests in WSL)")
 
 MODEL = '''\
@@ -43,7 +43,8 @@ Host scc
 def env(tmp_path):
     e = {k: v for k, v in os.environ.items() if not k.startswith("SCC_")}
     e.update(PYTHONPATH=str(SRC), SCC_USER_CONFIG=str(tmp_path / "user" / "config.toml"),
-             XDG_CACHE_HOME=str(tmp_path / "cache"), PYTHONIOENCODING="utf-8", HOME=str(tmp_path / "home"))
+             XDG_CACHE_HOME=str(tmp_path / "cache"), PYTHONIOENCODING="utf-8", HOME=str(tmp_path / "home"),
+             SCC_SSH_G="0")      # never run ssh in tests (ssh -G would also read the real ~/.ssh/config)
     (tmp_path / "home" / ".ssh").mkdir(parents=True)
     (tmp_path / "home" / ".ssh" / "config").write_text(SSH_CONFIG)
     return e

@@ -131,3 +131,16 @@ def test_settings_from_environment(units):
     r = pool(units, "run", "--units", "jobs/t.units", "--device", "cpu", "--budget", "1", "--kinds", "nothing",
              env={"SCC_RESUME_EXIT": "0", "SCC_MAX_HRT": "1:00:00"})
     assert r.returncode == 0 and "0 units" in r.stdout
+
+
+def test_claim_owned_by_owner_json_not_mkdir(tmp_path):
+    """D-12: a folder that exists without owner.json (NFS retransmit, or a worker that died
+    between mkdir and writing it) is claimed by whoever creates owner.json first."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("pool_mod", POOL)
+    pool_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pool_mod)
+    claims = tmp_path / "claims"
+    (claims / "case_1").mkdir(parents=True)                 # mkdir happened, owner.json didn't
+    assert pool_mod.claim(claims, "case_1") is True
+    assert pool_mod.claim(claims, "case_1") is False        # now owned

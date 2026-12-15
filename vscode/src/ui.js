@@ -25,12 +25,25 @@ const NO_WATCHER = '$(debug-disconnect)';
 const POLL_REASON = {
   queue: 'often while a job waits to start', end: 'every 5 min near an expected end',
   long: 'routine check', cancel: 'a cancelled job is leaving',
+  acct: "a finished job's accounting record isn't written yet",
 };
 const BAR = 10;
 
 // ---------------------------------------------------------------- helpers
 /** @param {JobView[]} vs */
-const label = vs => (vs.length === 1 ? vs[0].job.name : `${vs.length} jobs`);
+const label = vs => (vs.length === 1 ? plain(vs[0].job.name) : `${vs.length} jobs`);
+
+/** Text from the record for the status bar and pickers, where $(name) would render an icon
+ *  (review L14): a zero-width space keeps it literal. @param {unknown} s */
+function plain(s) {
+  return String(s ?? '').replace(/\$\(/g, '$\u200b(');
+}
+
+/** Text from the record inside a markdown code span: no backslash escapes (they'd show), no
+ *  backticks. @param {unknown} s */
+function code(s) {
+  return '`' + String(s ?? '').replace(/`/g, "'") + '`';
+}
 /** @param {JobView[]} vs @param {(v: JobView) => number} f */
 const sum = (vs, f) => vs.reduce((n, v) => n + f(v), 0);
 /** @param {number} n @param {string} word */
@@ -100,9 +113,12 @@ function statusBar(m) {
   switch (m.kind) {
     case 'error': {
       const failed = sum(s, v => v.failed);
-      const words = failed ? `${failed} failed` : s.map(v => v.job.state).filter(x => x !== 'finished').join(' ');
+      // an error state in the queue (Eqw) needs the user too: say it alongside failures (L6)
+      const states = s.filter(v => v.phase === 'error').map(v => plain(v.job.state));
+      const words = [failed ? `${failed} failed` : '', ...states].filter(Boolean).join(' · ');
       out = [ICON.error, `${name} ${words}`, 'error',
-        failed ? `${name}: ${plural(failed, 'task')} failed` : `${name} in error state ${words}`];
+        [failed ? `${name}: ${plural(failed, 'task')} failed` : '', states.length ? `${states.length} job(s) in error state ${states.join(' ')}` : '']
+          .filter(Boolean).join('; ')];
       break;
     }
     case 'session': {
@@ -131,7 +147,10 @@ function statusBar(m) {
       break;
     }
     case 'fetching':
-      out = [ICON.fetching, `${name} done · fetching`, null, `${name} finished, fetching results`];
+      out = m.watcher
+        ? [ICON.fetching, `${name} done · fetching`, null, `${name} finished, fetching results`]
+        : [ICON.fetching, `${name} done · not fetched`, 'warning',
+          `${name} finished; its results aren't fetched because the watcher isn't running`];
       break;
     case 'done': {
       if (s.every(v => v.phase === 'cancelled')) {
@@ -147,7 +166,7 @@ function statusBar(m) {
       out = [ICON.idle, '', null, m.empty ? 'no tracked jobs' : 'no active jobs'];
   }
   const [icon, words, tone, spoken] = out;
-  const stale = m.active.length > 0 && !m.watcher;
+  const stale = m.needsWatcher && !m.watcher;
   return {
     text: [icon, words, stale ? NO_WATCHER : ''].filter(Boolean).join(' '),
     tone,
@@ -162,7 +181,7 @@ function activeBlock(v, now) {
   const state = v.phase === 'error' ? `**error state ${esc(j.state)}**` : jobBrief(v, now).split(' · ')[0];
   const cancel = v.phase === 'cancelling' ? ''
     : ` · [$(circle-slash) Cancel](command:${CMD.cancel}?${encodeURIComponent(JSON.stringify([j.id]))})`;
-  const lines = [`${jobIcon(v)} **${esc(j.name)}** · \`${esc(j.id)}\` · ${v.phase === 'running' ? 'running' : state}${cancel}`];
+  const lines = [`${jobIcon(v)} **${esc(j.name)}** · ${code(j.id)} · ${v.phase === 'running' ? 'running' : state}${cancel}`];
 
   let counts;
   if (v.total > 1) counts = `${v.done}/${v.total} tasks · ${v.running} running · ${v.queued} queued`;
@@ -193,7 +212,7 @@ function tooltip(m, project) {
   if (m.active.length > MAX_ACTIVE) parts.push(`+${m.active.length - MAX_ACTIVE} more active, see [Jobs](command:${CMD.jobs})`);
   if (m.recent.length) {
     parts.push(m.recent.slice(0, MAX_RECENT)
-      .map(v => `${jobIcon(v)} **${esc(v.job.name)}** · \`${esc(v.job.id)}\` · ${jobBrief(v, now)}`)
+      .map(v => `${jobIcon(v)} **${esc(v.job.name)}** · ${code(v.job.id)} · ${jobBrief(v, now)}`)
       .join('  \n'));
   }
 
@@ -204,7 +223,7 @@ function tooltip(m, project) {
   if (m.watcher) {
     const why = m.pollReason ? ` · ${POLL_REASON[m.pollReason]}` : '';
     status.push(`$(eye) watcher running${m.nextDue ? ` · next poll ${clock(m.nextDue, now)} (${rel(m.nextDue, now)})${why}` : ''}`);
-  } else if (m.active.length) {
+  } else if (m.needsWatcher) {
     status.push(`${NO_WATCHER} watcher not running · [Start watching](command:${CMD.watch})`);
   }
   if (status.length) parts.push(status.join('  \n'));
@@ -233,9 +252,9 @@ function pickEntries(m) {
   const jobEntry = v => {
     const detail = v.job.summary || (v.job.description || '').split('\n')[0];
     return {
-      label: `${jobIcon(v)} ${v.job.name}`,
-      description: `${v.job.id} · ${jobBrief(v, now)}`,
-      ...(detail ? { detail } : {}),
+      label: `${jobIcon(v)} ${plain(v.job.name)}`,
+      description: `${plain(v.job.id)} · ${jobBrief(v, now)}`,
+      ...(detail ? { detail: plain(detail) } : {}),
       job: v.job.id,
       ...(v.job.state !== 'finished' && v.phase !== 'cancelling' ? { cancellable: true } : {}),
     };
@@ -249,7 +268,7 @@ function pickEntries(m) {
   if (m.active.length) out.push({ separator: 'Active' }, ...m.active.map(jobEntry));
   if (m.recent.length) out.push({ separator: 'Recent' }, ...m.recent.map(jobEntry));
   out.push({ separator: 'Actions' });
-  if (m.active.length && !m.watcher) out.push(watch);
+  if (m.needsWatcher && !m.watcher) out.push(watch);
   if (!(m.sessionClosed && m.active.length)) out.push(session);
   out.push(
     { label: '$(add) New job…', description: 'the job wizard (scc new)', command: CMD.newJob },

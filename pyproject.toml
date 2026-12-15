@@ -46,3 +46,19 @@ testpaths = ["tests"]
 
 [tool.uv]
 link-mode = "copy"
+
+[tool.ruff]
+line-length = 140
+target-version = "py311"
+extend-exclude = ["legacy", "extras"]
+
+[tool.ruff.lint]
+# pyflakes, pycodestyle, bugbear, import order, pyupgrade (formatting is left as written: the
+# code's aligned comments would not survive `ruff format`)
+select = ["E", "F", "W", "B", "I", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+# job-side files keep older Python syntax (3.8 in jobs, 3.6 on the login node): no pyupgrade
+"src/scc_kit/pool.py" = ["UP", "B905"]
+"src/scc_kit/run.py" = ["UP", "B905"]
+"src/scc_kit/scc_info.py" = ["UP", "B905"]

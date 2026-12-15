@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="refresh" content="30">
+<!-- nothing is loaded from anywhere: only this page's own script and styles run -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
 <title>SCC jobs</title>
 <!-- Template for .scc/dashboard.html, written by tools/scc_jobs.py (the data replaces the
      placeholder in the scc-data script tag). Self-contained: no network access. -->

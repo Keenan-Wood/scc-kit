@@ -1,3 +1,5 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2034  # it sets variables for the scripts that source it
 # scc-lib.sh — shared by scc-submit and scc-preview; sourced from the project root under
 # `set -euo pipefail`, with the configuration in the environment (set by the scc command).
 # LOCAL ONLY: nothing in this file contacts the SCC (no ssh, no rsync to a remote), so
@@ -115,12 +117,53 @@ check_sccignore() { # sets errs=1 on problems rsync would silently get wrong
   return 0
 }
 
+code_matches() { # ERE FILE: does a line that isn't a comment match?
+  awk -v re="$1" '!/^[[:space:]]*#/ && $0 ~ re { found = 1 } END { exit !found }' "$2"
+}
+
+check_task_lines() { # an array of TASKS with CHUNK covers every command (review E-11)
+  local tasks chunk n need
+  tasks=$(sed -nE "s/^TASKS=[\"']?([^\"' #]+).*/\\1/p" "$script" | head -1)
+  [[ -n $tasks ]] || return 0
+  if [[ ! -f $tasks ]]; then echo "✗ TASKS=$tasks: not found"; errs=1; return 0; fi
+  n=$(grep -cvE '^[[:space:]]*(#|$)' "$tasks" || true)
+  (( n > 0 )) || { echo "✗ $tasks has no commands"; errs=1; return 0; }
+  chunk=$(sed -nE 's/^CHUNK=([0-9]+).*/\1/p' "$script" | head -1)
+  [[ -n $t && $chunk =~ ^[1-9][0-9]*$ && $t =~ ^1-([0-9]+)$ ]] || return 0
+  need=$(( (n + chunk - 1) / chunk ))
+  if (( ntasks < need )); then
+    echo "✗ $tasks has $n commands, but -t $t × CHUNK=$chunk runs only $(( ntasks * chunk )): use -t 1-$need"; errs=1
+  elif (( ntasks > need )); then
+    warn "-t $t gives $ntasks tasks; $n commands with CHUNK=$chunk need $need: the other tasks run nothing (use -t 1-$need)"
+  fi
+  return 0
+}
+
+check_companion_uploaded() { # the TASKS/UNITS file the job reads is in the upload (review E-11)
+  local f tmpd out
+  for f in $(sed -nE "s/^(TASKS|UNITS)=[\"']?([^\"' #\$]+).*/\\2/p" "$script"); do
+    [[ -f $f ]] || continue
+    [[ " ${INCLUDES[*]} " == *" $f "* ]] && continue
+    tmpd=$(mktemp -d)
+    out=$(rsync -anR --out-format='%n' "${EXCLUDES[@]}" "./$f" "$tmpd/" 2>/dev/null | grep -v '/$' || true)
+    rm -rf "$tmpd"
+    if [[ -z $out ]]; then
+      echo "✗ $f isn't uploaded (.sccignore excludes it): the job would read an old copy on the SCC, or none"
+      errs=1
+    fi
+  done
+  return 0
+}
+
 job_includes() { # '# SCC-INCLUDE: a/ b.csv  # note' lines of SCRIPT -> INCLUDES (validated)
   INCLUDES=()
   local line p d words
   while IFS= read -r line; do
-    line=${line%%#*}                              # trailing comment
-    set -f; words=($line); set +f
+    line=${line%%[[:space:]]#*}                   # a trailing ' # comment' (a '#' inside a path stays)
+    set -f
+    # shellcheck disable=SC2206  # split on purpose; set -f stops globbing
+    words=($line)
+    set +f
     for p in "${words[@]}"; do
       p=${p#./}; p=${p%/}
       if [[ -z $p || $p == . || $p == /* || $p =~ (^|/)\.\.(/|$) ]]; then
@@ -145,10 +188,18 @@ job_includes() { # '# SCC-INCLUDE: a/ b.csv  # note' lines of SCRIPT -> INCLUDES
 }
 
 upload_preview() { # what submit would upload: local rsync dry run, no SCC contact
-  local tmp n bytes p extra
+  local tmp n bytes p extra rc
   tmp=$(mktemp -d)
-  rsync -an --out-format='%l %n' "${EXCLUDES[@]}" ./ "$tmp/set/" 2>/dev/null \
-    | grep -v '/$' > "$tmp/set.txt" || true
+  # shellcheck disable=SC2064  # expand $tmp now
+  trap "rm -rf '$tmp'; trap - RETURN" RETURN
+  rc=0
+  rsync -an --out-format='%l %n' "${EXCLUDES[@]}" ./ "$tmp/set/" > "$tmp/all.txt" 2> "$tmp/err.txt" || rc=$?
+  grep -v '/$' "$tmp/all.txt" > "$tmp/set.txt" || true
+  if (( rc != 0 && rc != 24 )); then                  # 24: files vanished meanwhile (harmless)
+    sed 's/^/   /' "$tmp/err.txt" | head -5
+    rm -rf "$tmp"
+    die "rsync couldn't work out the upload set (exit $rc; e.g. a bad .sccignore line): job not submitted"
+  fi
   n=$(wc -l < "$tmp/set.txt")
   bytes=$(awk '{ s += $1 } END { printf "%.0f", s }' "$tmp/set.txt")
   echo " upload set: $n files, $(human "$bytes")$([[ -f .sccignore ]] || echo '   (no .sccignore)')  (rsync sends only changes)"
@@ -157,7 +208,7 @@ upload_preview() { # what submit would upload: local rsync dry run, no SCC conta
   done
   cut -d' ' -f2- "$tmp/set.txt" > "$tmp/names.txt"
   for p in "${INCLUDES[@]}"; do
-    rsync -anR --out-format='%l %n' "${BASE_EXCLUDES[@]}" "$p" "$tmp/inc/" 2>/dev/null \
+    rsync -anR --out-format='%l %n' "${BASE_EXCLUDES[@]}" -- "$p" "$tmp/inc/" 2>/dev/null \
       | grep -v '/$' > "$tmp/inc.txt" || true
     extra=$(awk 'FILENAME == ARGV[1] { seen[$0]; next }
                  { sz = $1; sub(/^[0-9]+ /, ""); if (!($0 in seen)) { n++; b += sz } }
@@ -172,7 +223,6 @@ upload_preview() { # what submit would upload: local rsync dry run, no SCC conta
   if (( bytes > ${UPLOAD_WARN_MB:-500} * 1048576 )); then
     warn "upload is $(human "$bytes"), over UPLOAD_WARN_MB=${UPLOAD_WARN_MB:-500}: add large paths jobs don't read to .sccignore"
   fi
-  rm -rf "$tmp"
   return 0
 }
 
@@ -217,9 +267,14 @@ check_gpus() { # uses gpus gpu_c gpu_type gpu_mem slots t tc hrt hrt_s script; s
     echo "✗ -l gpu_memory=$gpu_mem: expected whole gigabytes such as 40G"; errs=1
   fi
   if [[ -n $hrt_s ]] && (( hrt_s > 48 * 3600 )); then
-    echo "✗ h_rt=$hrt: GPU jobs on shared nodes run at most 48:00:00"; errs=1
+    if (( buyin )); then   # BU's 48 h is for shared nodes; a buy-in group's own GPUs may differ (E-27)
+      warn "h_rt=$hrt: GPU jobs on shared nodes run at most 48:00:00; this one needs your buy-in GPUs to allow longer"
+    else
+      echo "✗ h_rt=$hrt: GPU jobs on shared nodes run at most 48:00:00"; errs=1
+    fi
   fi
-  if grep -vE '^[[:space:]]*#' "$script" | grep -qE '(^|[;&|(])[[:space:]]*(export[[:space:]]+|env[[:space:]]+)?CUDA_VISIBLE_DEVICES='; then
+  # one awk, not grep | grep -q: under pipefail an early-exiting grep -q can fail the pipeline
+  if code_matches '(^|[;&|(])[[:space:]]*(export[[:space:]]+|env[[:space:]]+)?CUDA_VISIBLE_DEVICES=' "$script"; then
     echo "✗ the script sets CUDA_VISIBLE_DEVICES: the scheduler sets it to the assigned GPUs, which the code sees as $( ((n == 1)) && echo 'device 0' || echo "devices 0..$((n - 1))")"; errs=1
   fi
   if [[ -z $gpu_c$gpu_type ]]; then
@@ -241,7 +296,7 @@ check_gpus() { # uses gpus gpu_c gpu_type gpu_mem slots t tc hrt hrt_s script; s
 # printed now, the key points (" pool ...") with the summary.
 check_pool() { # uses script hrt ntasks tc; sets errs=1 and POOL_POINTS
   POOL_POINTS=""
-  grep -vE '^[[:space:]]*#' "$script" | grep -q 'scc_pool\.py' || return 0
+  code_matches 'scc_pool[.]py' "$script" || return 0
   local out line tcn=0
   [[ $tc =~ ^[0-9]+$ ]] && tcn=$tc
   out=$("$SCC_PY" -m scc_kit.pool check-job "$script" --hrt "$hrt" --ntasks "$ntasks" --tc "$tcn" 2>&1) || errs=1
@@ -297,7 +352,7 @@ prepare_job() {
   if [[ -n $hrt ]] && ! hrt_s=$(secs "$hrt"); then
     echo "✗ can't read h_rt=$hrt: expected HH:MM:SS (e.g. 12:00:00) or seconds"; errs=1; hrt_s=""
   fi
-  head -1 "$script" | grep -q '^#!/bin/bash -l' || warn "first line should be '#!/bin/bash -l' (needed for module load)"
+  [[ $(head -1 "$script") == '#!/bin/bash -l'* ]] || warn "first line should be '#!/bin/bash -l' (needed for module load)"
   (( cwd )) || warn "no '#\$ -cwd': the job will start in your home directory, not the project"
   [[ -z $(tail -c1 "$script") ]] || { echo "✗ file must end with a newline"; errs=1; }
   if grep -q $'\r' "$script"; then   # e.g. saved from a Windows-opened VS Code window
@@ -335,10 +390,12 @@ prepare_job() {
   fi
   check_gpus
   check_pool
+  check_task_lines
 
   check_sccignore
   build_excludes
   job_includes "$script"
+  check_companion_uploaded
   (( errs == 0 )) || die "fix the job script and try again"
 
   # The SCC-side env is prepared at submit time by scc-env, once per lockfile
@@ -352,7 +409,7 @@ prepare_job() {
     plan_line=$("$SCC_PY" -m scc_kit.envplan . 2>/dev/null || true)
     ENV_PLAN=${plan_line%%$'\t'*}
     ENV_SUMMARY=${plan_line#*$'\t'}
-    ENV_MODULES=$(sed -nE 's/^[[:space:]]*module[[:space:]]+load[[:space:]]+//p' "$script" \
+    ENV_MODULES=$(sed -nE 's/^[[:space:]]*module[[:space:]]+load[[:space:]]+//p' "$script" | sed 's/#.*//' \
                   | tr -s ' \t' '\n\n' | grep -vE '^(-|$)' | paste -sd' ' -) || true
   fi
 

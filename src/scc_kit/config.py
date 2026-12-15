@@ -22,6 +22,7 @@ from typing import Any
 import tomlkit
 from tomlkit.exceptions import TOMLKitError
 
+from ._common import OMP_CORES, hrt_seconds  # noqa: F401  (re-exported: config.OMP_CORES)
 from ._io import atomic_write
 
 
@@ -70,7 +71,7 @@ KEYS: dict[str, Key] = {
                       "FETCH_DIRS"),
     "python_env": Key(str, "auto", "auto: build the SCC Python env from uv.lock at submit; none: never",
                       "project", "PY_ENV", ("auto", "none")),
-    "env_prune_days": Key(int, 14, "remove SCC Python envs no job has used for this many days", "project",
+    "env_prune_days": Key(int, 14, "remove SCC Python envs no submit or job has used for this many days (0 = never)", "project",
                           "ENV_PRUNE_DAYS"),
     "upload_warn_mb": Key(int, 500, "warn when the upload set is larger than this", "project",
                           "UPLOAD_WARN_MB"),
@@ -79,18 +80,32 @@ KEYS: dict[str, Key] = {
 }
 SECTIONS = ("limits", "polling", "job")
 
-# SCC rules from BU Research Computing's documentation (Running Jobs, GPU Computing, Project
-# Disk Space); the checks and the job generator apply them whatever the settings say.
+# SCC rules from BU Research Computing's documentation; the checks and the job generator apply
+# them whatever the settings say. SCC_RULES lists them with their sources for `scc doctor`;
+# re-check the pages when they change and update SCC_RULES_CHECKED.
 SCC_MAX_HRT = "720:00:00"     # longest h_rt on shared nodes (single-core and -pe omp jobs)
 GPU_MAX_HRT = "48:00:00"      # longest h_rt for GPU jobs on shared nodes
 BUYIN_HRT = "12:00:00"        # most buy-in nodes run other groups' jobs only up to this
-OMP_CORES = frozenset([*range(1, 29), 32, 36])   # what '-pe omp N' accepts
 RESTRICTED_LOGIN = "scc4.bu.edu"  # the only login node for /restricted (Confidential data)
+_RCS = "https://www.bu.edu/tech/support/research"
+SCC_RULES_CHECKED = "2026-12-15"
+SCC_RULES = [
+    (f"h_rt at most {SCC_MAX_HRT} for single-core and -pe omp jobs on shared nodes (any core count); "
+     f"default 12:00:00", f"{_RCS}/system-usage/running-jobs/submitting-jobs/"),
+    (f"h_rt at most {GPU_MAX_HRT} for GPU jobs on shared nodes", f"{_RCS}/system-usage/running-jobs/submitting-jobs/"),
+    (f"almost all buy-in nodes run other groups' jobs only up to {BUYIN_HRT}",
+     f"{_RCS}/system-usage/running-jobs/resources-jobs/"),
+    ("-pe omp N: RCS recommends 1-4, 8, 16, 28 or 36 cores (the kit accepts 1-28, 32, 36)",
+     f"{_RCS}/system-usage/running-jobs/submitting-jobs/"),
+    ("GPUs: -l gpus=N required; gpu_c preferred over gpu_type (no memory suffix); never set "
+     "CUDA_VISIBLE_DEVICES", f"{_RCS}/software-and-programming/gpu-computing/"),
+    ("a job whose GPUs all stay idle for 2 hours is stopped; one using more processors than "
+     "requested is stopped; login-node processes stop after 15 min of CPU time",
+     f"{_RCS}/system-usage/running-jobs/process-reaper/"),
+    ("GPUs per user at once in the shared GPU queues: from the SCC's own quota (scc cluster)", ""),
+]
 
 
-def hrt_seconds(text: str) -> int:
-    h, m, s = (int(x) for x in text.split(":"))
-    return h * 3600 + m * 60 + s
 PROJECT_FILE = "scc.toml"
 PYPROJECT = "pyproject.toml"
 TOOL_TABLE = "tool.scc"
@@ -276,7 +291,7 @@ def check(key: str, v: Any) -> str | None:
 PERSONAL = ("host", "project", "require_buyin")
 
 
-def project_overrides(cfg: "Config") -> list[str]:
+def project_overrides(cfg: Config) -> list[str]:
     """Keys of PERSONAL or limits.* that this project's settings file sets."""
     return [k for k in KEYS if (k in PERSONAL or k.startswith("limits."))
             and cfg.origins.get(k, "").startswith("project ")]
