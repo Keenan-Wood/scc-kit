@@ -185,7 +185,7 @@ These write the same spec as the wizard (`jobs/NAME.py`) and then the job. `--dr
 
 ### Templates and examples
 - `scc new NAME --template array|single|pool` gives a template to fill in by hand, with your project and the job name already filled in. Follow [the rules](#job-types-and-rules) yourself.
-- `scc new --example sum_test|gpu_test|fetch_test|pool_test` adds a small working job: a first test, a GPU access test, a fetch test, and a worker-pool test that shows "stopped · resubmit".
+- `scc new --example sum_test|gpu_test|fetch_test|pool_test|net_test` adds a small working job: a first test, a GPU access test, a fetch test, a worker-pool test that shows "stopped · resubmit", and a network test that checks a batch node can download Python packages (PyPI), Python itself (GitHub) and compile C.
 
 ## Configuration
 

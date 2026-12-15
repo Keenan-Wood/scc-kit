@@ -246,9 +246,10 @@ def test_template_and_example(proj, scc):
     text = (proj / "jobs" / "mypool.sh").read_text()
     assert "#$ -P lab" in text and "#$ -N mypool" in text and "UNITS=jobs/mypool.units" in text
     assert "#$ -l buyin" not in text and (proj / "jobs" / "mypool.units").exists()
-    scc(proj, "new", "--example", "pool_test")
-    r = scc(proj, "preview", "jobs/pool_test.sh", check=False)
-    assert r.returncode == 0, r.stdout + r.stderr
+    for name in ("pool_test", "net_test", "sum_test", "gpu_test"):
+        scc(proj, "new", "--example", name)
+        r = scc(proj, "preview", f"jobs/{name}.sh", check=False)
+        assert r.returncode == 0 and "#$ -P lab" in (proj / "jobs" / f"{name}.sh").read_text(), r.stdout + r.stderr
 
 
 @needs_linux

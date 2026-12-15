@@ -15,6 +15,7 @@ EXAMPLES = {
     "fetch_test": ["fetch_test.sh", "fetch_test.tasks", "fetch_test_files/requirements.txt",
                    "fetch_test_files/test_job.py", "fetch_test_files/verify_fetch.py"],
     "pool_test": ["pool_test.sh", "pool_test.units"],
+    "net_test": ["net_test.sh"],
 }
 HELP = """\
 scc new                      the wizard: asks what to run and writes jobs/NAME.py and the job
