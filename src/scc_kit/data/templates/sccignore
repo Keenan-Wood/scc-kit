@@ -1,0 +1,30 @@
+# .sccignore — paths never uploaded to the SCC (REMOTE_DIR mirrors the project minus these).
+# Uploads never delete anything on the SCC, so list large or unneeded paths here from the start.
+#
+# Syntax (rsync exclude patterns, close to .gitignore):
+#   name       matches a file or folder with that name anywhere
+#   /name      matches only at the project root
+#   dir/       matches folders only
+#   *  **      wildcards (* stays within one folder level, ** crosses folders)
+#   No '!' re-includes. For an ignored input that one job needs, put
+#   '# SCC-INCLUDE: path' in that job script instead.
+# Always skipped, no need to list: .git/ .venv/ (and any Python env) __pycache__/
+# node_modules/ .claude/ .vscode/ .scc/ .scc-kit/ *.vsix and the fetch_dirs (results/ logs/).
+#
+# Check the effect with:  scc preview jobs/NAME.sh   (shows the upload set)
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+*.pyc
+
+# OS clutter
+.DS_Store
+Thumbs.db
+
+# Project-specific: large inputs, outputs, docs, figures, archives jobs don't read, e.g.
+# /outputs/
+# /data/
+# /docs/

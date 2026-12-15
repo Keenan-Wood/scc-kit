@@ -1,0 +1,60 @@
+"""Shared fixtures: a scratch project with its own user config, run through the real CLI."""
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SRC = Path(__file__).resolve().parent.parent / "src"
+LINUX = os.name != "nt" and shutil.which("bash") and shutil.which("rsync")
+needs_linux = pytest.mark.skipif(not LINUX, reason="needs bash, rsync and fcntl (run the tests in WSL)")
+
+MODEL = '''\
+def run_case(phi, seed, out=None):
+    """A sweep function: returns its arguments."""
+    return {"phi": phi, "seed": seed, "out": out}
+
+
+def boom(x):
+    raise ValueError(f"bad x {x}")
+
+
+def stopper():
+    raise SystemExit(3)
+'''
+
+
+@pytest.fixture
+def env(tmp_path):
+    e = {k: v for k, v in os.environ.items() if not k.startswith("SCC_")}
+    e.update(PYTHONPATH=str(SRC), SCC_USER_CONFIG=str(tmp_path / "user" / "config.toml"),
+             XDG_CACHE_HOME=str(tmp_path / "cache"), PYTHONIOENCODING="utf-8", HOME=str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    return e
+
+
+def run_scc(env, cwd, *args, input=None, check=True):
+    r = subprocess.run([sys.executable, "-m", "scc_kit", *args], cwd=cwd, env=env, input=input,
+                       capture_output=True, text=True, encoding="utf-8")
+    if check and r.returncode != 0:
+        raise AssertionError(f"scc {' '.join(args)} -> {r.returncode}\n{r.stdout}\n{r.stderr}")
+    return r
+
+
+@pytest.fixture
+def scc(env):
+    def call(cwd, *args, **kw):
+        return run_scc(env, cwd, *args, **kw)
+    return call
+
+
+@pytest.fixture
+def proj(tmp_path, scc):
+    """A project set up with `scc init` (project 'lab'), with src/model.py."""
+    p = tmp_path / "proj"
+    (p / "src").mkdir(parents=True)
+    (p / "src" / "model.py").write_text(MODEL)
+    scc(p, "init", "--yes", "--project", "lab", "--remote-dir", "/projectnb/lab/me/proj", "--extension", "no")
+    return p

@@ -1,0 +1,42 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(scc status)",
+      "Bash(scc preview:*)",
+      "Bash(scc pool status:*)",
+      "Bash(scc pool check:*)",
+      "Bash(scc config)",
+      "Bash(scc config show:*)",
+      "Bash(scc config path:*)",
+      "Bash(scc new:*)",
+      "Bash(scc doctor)",
+      "Bash(scc dashboard)"
+    ],
+    "deny": [
+      "Bash(ssh:*)",
+      "Bash(scp:*)",
+      "Bash(sftp:*)",
+      "Bash(rsync:*)",
+      "Bash(qsub:*)",
+      "Bash(qdel:*)",
+      "Bash(scc submit:*)",
+      "Bash(scc session:*)",
+      "Bash(scc queue:*)",
+      "Bash(scc fetch:*)",
+      "Bash(scc cancel:*)",
+      "Bash(scc watch:*)",
+      "Bash(scc task:*)",
+      "Bash(scc keepalive:*)",
+      "Bash(scc _jobs:*)",
+      "Bash(scc init:*)",
+      "Bash(scc extension:*)",
+      "Bash(scc config set:*)",
+      "Bash(scc config edit:*)",
+      "Bash(python3 -m scc_kit:*)",
+      "Bash(python -m scc_kit:*)",
+      "Bash(uvx scc-kit:*)",
+      "Bash(uvx --from scc-kit:*)",
+      "Bash(uv tool run scc-kit:*)"
+    ]
+  }
+}

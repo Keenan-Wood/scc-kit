@@ -1,0 +1,31 @@
+# Work units for a worker pool (jobs made with scc new --template pool; $SCC_KIT/scc_pool.py), in priority order.
+# Copy to jobs/NAME.units and point UNITS= at it. Each line: <where> <kind> <command>
+#   where    cpu or gpu (only workers of that device take it), or any
+#   kind     the label of its time estimate (EST="kind=MIN") and of --kinds filters
+#   command  one shell command, run from the project root; outputs go under results/
+# The first 120 characters of a command (after "python ") name its claim, so they must differ
+# between lines: put what differs first. # lines and blank lines are skipped.
+#
+# Checkpointing: a long unit can save its state, stop before $SCC_DEADLINE (epoch seconds)
+# and exit 3; its claim is released and a resubmit continues it.
+#
+# CPU and GPU on one file: GPU workers take the gpu lines from the top, CPU workers the cpu
+# lines. A gpu line can fit a block of cases in one batch while the cpu lines take single
+# cases, listed from the last one down, so the two meet wherever their speeds put them. When
+# a block and a single name the same case, have the command claim each case itself and skip
+# those taken:
+#   python3 "$SCC_KIT/scc_pool.py" claim results/sweep/claims case_17 || skip case 17
+#   (python3 "$SCC_KIT/scc_pool.py" release results/sweep/claims case_17 if it didn't finish)
+# or from Python: sys.path.insert(0, "tools"); import scc_pool; scc_pool.claim(Path(...), key)
+#
+#
+# Units run in any order and at the same time: a step that needs the others' results (a
+# summary, a merge) goes in a later job, or in whichever unit finds the rest done, under a
+# lock (README "Worker pools and checkpoints").
+#
+# Example (replace):
+gpu block python run_cases.py --batch --cases 0-7 --out results/sweep
+gpu block python run_cases.py --batch --cases 8-15 --out results/sweep
+cpu case python run_cases.py --cases 15 --out results/sweep
+cpu case python run_cases.py --cases 14 --out results/sweep
+any case python run_cases.py --cases 16 --out results/sweep

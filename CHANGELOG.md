@@ -1,0 +1,34 @@
+# Changelog
+
+## 1.0.0
+
+The kit becomes an installable package, `scc-kit`, with the `scc` command (installed in WSL with `uv tool install`) and the SCC Jobs VS Code extension bundled at the same version. It replaces `scc-install`, which copied the kit into every project.
+
+- **Install and upgrade once per computer.**
+  - `uv tool install` / `uv tool upgrade scc-kit` for the command; `scc extension install` for the extension.
+  - Projects keep only their settings, `.sccignore`, `jobs/`, `.claude/scc.md` and Claude permissions.
+- **Layered TOML configuration.**
+  - Your defaults live in `~/.config/scc/config.toml`; project settings in `scc.toml` or `[tool.scc]` in `pyproject.toml`; `SCC_*` environment overrides on top.
+  - `scc config` shows every value and where it comes from; `scc config set|edit|path` changes them.
+  - Values are checked on every command.
+- **`scc init`** sets up, upgrades and migrates projects: it moves the old kit files to `.scc/old-kit/`, removes the kit's tasks from `tasks.json`, and swaps the old Claude permissions for new ones.
+- **Making jobs without an agent.** `scc new` covers:
+  - a wizard;
+  - Python job specs (`Job(...).map("file.py:function", ...)`) and shell-command specs;
+  - flags;
+  - pilots (`--pilot`, `--from-pilot`);
+  - templates and examples.
+
+  The job type, chunking, array size, `-tc`, h_rt, EXPECT and pool budgets follow the kit's rules. Calls run on the SCC through `scc_run.py`, which saves return values.
+- **Kit files for jobs are uploaded at submit** to `remote_dir/.scc-kit/<version>/` and found through `$SCC_KIT`: `scc_pool.py`, `scc_run.py` and `scc-env`.
+- **Claude Code:** the kit's rules move from CLAUDE.md to `.claude/scc.md`; CLAUDE.md keeps one sentence pointing to it.
+- **The extension:**
+  - provides the SCC tasks itself (task type `scc`);
+  - adds commands with keybindings (Ctrl+Alt+S submit, Ctrl+Alt+Q queue) and a Submit button for job scripts;
+  - adds Open/Show Settings, Set Up Project, Check Setup and New Job, a getting-started walkthrough, and an install prompt when `scc` is missing.
+- **`.scc/status.txt`** holds the `scc status` text and is rewritten on every change.
+- **`scc doctor`** checks the computer and the project.
+
+## 0.6 and earlier
+
+Distributed as the `scc-vscode-kit` folder, installed per project by `scc-install`. The worker pool, the "stopped · resubmit" exit status, polling rates, cancel, task logging and the status bar extension date from these versions.

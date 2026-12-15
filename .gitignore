@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+.venv-linux/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+*.vsix
+src/scc_kit/data/scc-jobs.vsix
+# the old scc-vscode-kit layout, kept locally for reference (safe to delete)
+legacy/
+.scc/

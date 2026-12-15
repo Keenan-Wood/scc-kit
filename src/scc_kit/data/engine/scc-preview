@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scc-preview — check a job script and show what submitting it would request and upload.
+# READ-ONLY and LOCAL: never contacts the SCC (it uses only scc-lib.sh), so Claude Code may
+# run it. Run through `scc preview JOB`; the check step of submitting runs exactly this.
+set -euo pipefail
+: "${SCC_ROOT:?run this through the scc command: scc preview JOB}" "${SCC_ENGINE:?}" "${SCC_PY:?}"
+cd "$SCC_ROOT"
+# shellcheck source=/dev/null
+source "$SCC_ENGINE/scc-lib.sh"
+
+prepare_job "${1:-}"
+echo "✓ checks passed"

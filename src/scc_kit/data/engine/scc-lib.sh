@@ -1,0 +1,317 @@
+# scc-lib.sh — shared by scc-submit and scc-preview; sourced from the project root under
+# `set -euo pipefail`, with the configuration in the environment (set by the scc command).
+# LOCAL ONLY: nothing in this file contacts the SCC (no ssh, no rsync to a remote), so
+# scc-preview, which uses only this, is safe for Claude Code to run.
+#
+#   prepare_job SCRIPT   checks + summary + upload preview; dies on errors. Sets: script P hrt
+#                        t tc ntasks slots buyin gpus gpu_c gpu_type gpu_mem ENV_KEY ENVS
+#                        INCLUDES EXCLUDES BASE_EXCLUDES
+
+die()  { echo "✗ $*" >&2; exit 1; }
+warn() { echo "! $*"; }
+secs() { # H:MM:SS or seconds -> seconds
+  local IFS=:; read -ra p <<< "$1"
+  case ${#p[@]} in 1) echo $((10#${p[0]}));; 3) echo $((10#${p[0]}*3600 + 10#${p[1]}*60 + 10#${p[2]}));; *) echo -1;; esac
+}
+# SSH options for every kit connection. An idle master with no traffic gets dropped
+# silently by firewalls/NAT (or by sleep and network changes); the next ssh through it
+# then hangs ~15 min until TCP gives up. Keepalives stop the drop and let a dead master
+# exit within ~3 min; ConnectTimeout makes "no network/VPN" fail in 20 s.
+SSH_OPTS=(-o ServerAliveInterval=60 -o ServerAliveCountMax=3 -o ConnectTimeout=20)
+# SCC_BATCH=1 (set by the watcher): only use an open session, never attempt a login
+if [[ ${SCC_BATCH:-} == 1 ]]; then SSH_OPTS+=(-o BatchMode=yes); fi
+export RSYNC_RSH="ssh ${SSH_OPTS[*]}"
+
+scc_session_ok() { # close a master whose connection died, so the next ssh logs in at once
+  ssh -O check "$SCC_HOST" 2>/dev/null || return 0         # no master: next ssh logs in
+  timeout "${SCC_SESSION_TIMEOUT:-20}" ssh "${SSH_OPTS[@]}" -o BatchMode=yes "$SCC_HOST" true \
+    </dev/null >/dev/null 2>&1 && return 0
+  warn "SCC session not responding (sleep or network change?); closing it - log in again"
+  ssh -O exit "$SCC_HOST" 2>/dev/null || ssh -O stop "$SCC_HOST" 2>/dev/null || true
+}
+
+human() { # bytes -> "12.3 MB"
+  awk -v b="$1" 'BEGIN { split("B KB MB GB TB", u); i = 1
+    while (b >= 1024 && i < 5) { b /= 1024; i++ }
+    if (i == 1) printf "%.0f %s", b, u[i]; else printf "%.1f %s", b, u[i] }'
+}
+
+local_envs() { # project-relative dirs holding a venv (pyvenv.cfg) or conda env (conda-meta/)
+  local prune=(-path ./.git -o -name node_modules -o -name site-packages) d
+  for d in $FETCH_DIRS; do prune+=(-o -path "./$d"); done
+  find . \( "${prune[@]}" \) -prune -o \( -name pyvenv.cfg -o -name conda-meta \) -printf '%h\n' \
+    2>/dev/null | sed 's|^\./||' | awk '$0 != "."' | sort -u
+}
+
+# Upload rules. BASE_EXCLUDES are never uploaded, not even through SCC-INCLUDE: kit/editor
+# state, FETCH_DIRS (results on the SCC must never be overwritten), and local Python envs
+# (they only work on the machine that built them; jobs get theirs from scc-env).
+# EXCLUDES = BASE_EXCLUDES + the project's .sccignore.
+build_excludes() {
+  local d
+  BASE_EXCLUDES=(--exclude .git/ --exclude .venv/ --exclude __pycache__/ --exclude node_modules/
+                 --exclude .claude/ --exclude .vscode/ --exclude .scc/ --exclude /.envs/
+                 --exclude /.scc-kit/ --exclude '*.vsix')
+  for d in $FETCH_DIRS; do BASE_EXCLUDES+=(--exclude "$d/"); done
+  mapfile -t ENVS < <(local_envs)
+  for d in "${ENVS[@]}"; do BASE_EXCLUDES+=(--exclude "/$d/"); done
+  EXCLUDES=("${BASE_EXCLUDES[@]}")
+  if [[ -f .sccignore ]]; then EXCLUDES+=(--exclude-from .sccignore); fi
+  return 0
+}
+
+check_sccignore() { # sets errs=1 on problems rsync would silently get wrong
+  [[ -f .sccignore ]] || return 0
+  local bad
+  if grep -q $'\r' .sccignore; then
+    echo "✗ .sccignore has Windows (CRLF) line endings: its patterns would match nothing; switch it to LF"
+    errs=1
+  fi
+  bad=$(grep -nE '^[[:space:]]*!' .sccignore | cut -d: -f1 | paste -sd, -) || true
+  if [[ -n $bad ]]; then
+    echo "✗ .sccignore line(s) $bad start with '!': rsync can't re-include that way (a bare '!' clears"
+    echo "  the whole list). To upload an ignored path for one job, add '# SCC-INCLUDE: path' to the job."
+    errs=1
+  fi
+  return 0
+}
+
+job_includes() { # '# SCC-INCLUDE: a/ b.csv  # note' lines of SCRIPT -> INCLUDES (validated)
+  INCLUDES=()
+  local line p d words
+  while IFS= read -r line; do
+    line=${line%%#*}                              # trailing comment
+    set -f; words=($line); set +f
+    for p in "${words[@]}"; do
+      p=${p#./}; p=${p%/}
+      if [[ -z $p || $p == . || $p == /* || $p =~ (^|/)\.\.(/|$) ]]; then
+        echo "✗ SCC-INCLUDE '$p': must be a path inside the project"; errs=1; continue
+      fi
+      if [[ ! -e $p ]]; then echo "✗ SCC-INCLUDE $p: not found"; errs=1; continue; fi
+      for d in $FETCH_DIRS; do
+        if [[ $p == "$d" || $p == "$d"/* ]]; then
+          echo "✗ SCC-INCLUDE $p: inside $d/, which is never uploaded (it holds results fetched from the SCC)"
+          errs=1; continue 2
+        fi
+      done
+      INCLUDES+=("$p")
+    done
+  done < <(sed -nE 's/^#[[:space:]]*SCC-INCLUDE:[[:space:]]*//p' "$1")
+  return 0
+}
+
+upload_preview() { # what submit would upload: local rsync dry run, no SCC contact
+  local tmp n bytes p extra
+  tmp=$(mktemp -d)
+  rsync -an --out-format='%l %n' "${EXCLUDES[@]}" ./ "$tmp/set/" 2>/dev/null \
+    | grep -v '/$' > "$tmp/set.txt" || true
+  n=$(wc -l < "$tmp/set.txt")
+  bytes=$(awk '{ s += $1 } END { printf "%.0f", s }' "$tmp/set.txt")
+  echo " upload set: $n files, $(human "$bytes")$([[ -f .sccignore ]] || echo '   (no .sccignore)')  (rsync sends only changes)"
+  sort -rn "$tmp/set.txt" | head -5 | while read -r sz name; do
+    printf '   %9s  %s\n' "$(human "$sz")" "$name"
+  done
+  cut -d' ' -f2- "$tmp/set.txt" > "$tmp/names.txt"
+  for p in "${INCLUDES[@]}"; do
+    rsync -anR --out-format='%l %n' "${BASE_EXCLUDES[@]}" "$p" "$tmp/inc/" 2>/dev/null \
+      | grep -v '/$' > "$tmp/inc.txt" || true
+    extra=$(awk 'FILENAME == ARGV[1] { seen[$0]; next }
+                 { sz = $1; sub(/^[0-9]+ /, ""); if (!($0 in seen)) { n++; b += sz } }
+                 END { printf "%d %.0f", n, b }' "$tmp/names.txt" "$tmp/inc.txt")
+    if [[ ${extra% *} == 0 ]]; then
+      warn "SCC-INCLUDE $p: already in the upload set (not ignored), so that line isn't needed"
+    else
+      echo " + SCC-INCLUDE $p: ${extra% *} files, $(human "${extra#* }")"
+      bytes=$(( bytes + ${extra#* } ))
+    fi
+  done
+  if (( bytes > ${UPLOAD_WARN_MB:-500} * 1048576 )); then
+    warn "upload is $(human "$bytes"), over UPLOAD_WARN_MB=${UPLOAD_WARN_MB:-500}: add large paths jobs don't read to .sccignore"
+  fi
+  rm -rf "$tmp"
+  return 0
+}
+
+# GPU requests (BU: -l gpus=N is required for GPU nodes; gpu_c, the minimum compute capability, is
+# preferred over gpu_type; gpu_type takes no memory suffix; the scheduler sets CUDA_VISIBLE_DEVICES
+# and jobs must not change it; shared GPU jobs run at most 48 h). The per-job/concurrent GPU cap
+# and the cores-per-GPU cap are the kit's (BU states none): GPU nodes have 4 GPUs and ~32 cores.
+check_gpus() { # uses gpus gpu_c gpu_type gpu_mem slots t tc hrt script; sets errs=1 on problems
+  local maxg=${MAX_GPUS:-4} sharedg=${SHARED_GPUS:-2} cpg=${MAX_CORES_PER_GPU:-8} n k
+  if [[ -z $gpus ]]; then
+    if [[ -n $gpu_c$gpu_type$gpu_mem ]]; then
+      echo "✗ gpu_c/gpu_type/gpu_memory given without '-l gpus=N': no GPU would be assigned"; errs=1
+    fi
+    return 0
+  fi
+  if ! [[ $gpus =~ ^[0-9]+$ ]] || (( 10#$gpus < 1 || 10#$gpus > maxg )); then
+    echo "✗ -l gpus=$gpus: must be a whole number from 1 to $maxg (MAX_GPUS)"; errs=1; return 0
+  fi
+  n=$((10#$gpus))
+  if (( slots > n * cpg )); then
+    echo "✗ $slots cores for $n GPU(s): at most $cpg cores per GPU (MAX_CORES_PER_GPU)"; errs=1
+  fi
+  if [[ -n $t && $tc =~ ^[0-9]+$ ]] && (( tc * n > maxg )); then
+    echo "✗ -tc $tc x $n GPU(s) per task = $((tc * n)) GPUs at once: at most $maxg (MAX_GPUS)"; errs=1
+  fi
+  # SCC quota shared_gpu_queue_limits: each user holds at most SHARED_GPUS GPUs at once in the
+  # shared GPU queues; beyond that only idle buy-in GPUs (*-pub queues) can start more work.
+  if (( n > sharedg )); then
+    warn "$n GPUs exceed the $sharedg GPUs per user of the shared GPU queues: this job can only run on idle buy-in nodes (*-pub queues) and may wait a long time"
+  elif [[ -n $t && $tc =~ ^[0-9]+$ ]] && (( tc * n > sharedg )); then
+    k=$((sharedg / n))
+    warn "only $k task(s) run at once in the shared GPU queues ($sharedg GPUs per user); the other tasks wait unless idle buy-in GPUs are free. Base EXPECT on $k at a time"
+  fi
+  if [[ -n $gpu_c && ! $gpu_c =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+    echo "✗ -l gpu_c=$gpu_c: expected a compute capability such as 7.0"; errs=1
+  fi
+  if [[ $gpu_type =~ -[0-9]+G$ ]]; then
+    echo "✗ -l gpu_type=$gpu_type: drop the memory suffix (e.g. A100, not A100-80G); use -l gpu_memory=80G for memory"; errs=1
+  fi
+  if [[ -n $gpu_mem && ! $gpu_mem =~ ^[0-9]+G$ ]]; then
+    echo "✗ -l gpu_memory=$gpu_mem: expected whole gigabytes such as 40G"; errs=1
+  fi
+  if [[ -n $hrt ]] && (( $(secs "$hrt") > 48 * 3600 )); then
+    echo "✗ h_rt=$hrt: GPU jobs on shared nodes run at most 48:00:00"; errs=1
+  fi
+  if grep -vE '^[[:space:]]*#' "$script" | grep -qE '(^|[;&|(])[[:space:]]*(export[[:space:]]+|env[[:space:]]+)?CUDA_VISIBLE_DEVICES='; then
+    echo "✗ the script sets CUDA_VISIBLE_DEVICES: the scheduler sets it to the assigned GPUs, which the code sees as $( ((n == 1)) && echo 'device 0' || echo "devices 0..$((n - 1))")"; errs=1
+  fi
+  if [[ -z $gpu_c$gpu_type ]]; then
+    warn "no '-l gpu_c=X.Y': any GPU may be assigned, including old ones; add the lowest compute capability the code supports"
+  elif [[ -z $gpu_c ]]; then
+    warn "gpu_type without gpu_c: RCS recommends '-l gpu_c=X.Y' so the job can also run on newer GPUs"
+  fi
+  return 0
+}
+
+# Worker pools (a script that runs "$SCC_KIT/scc_pool.py"): the units file, BUDGET and
+# DEADLINE against h_rt, the array size; scc_kit.pool check-job does the work. Errors and warnings are
+# printed now, the key points (" pool ...") with the summary.
+check_pool() { # uses script hrt ntasks tc; sets errs=1 and POOL_POINTS
+  POOL_POINTS=""
+  grep -vE '^[[:space:]]*#' "$script" | grep -q 'scc_pool\.py' || return 0
+  local out line tcn=0
+  [[ $tc =~ ^[0-9]+$ ]] && tcn=$tc
+  out=$("$SCC_PY" -m scc_kit.pool check-job "$script" --hrt "$hrt" --ntasks "$ntasks" --tc "$tcn" 2>&1) || errs=1
+  while IFS= read -r line; do
+    if [[ $line == ' pool'* ]]; then POOL_POINTS+="$line"$'\n'
+    elif [[ -n $line ]]; then echo "$line"; fi
+  done <<< "$out"
+  return 0
+}
+
+prepare_job() {
+  script=${1:-}
+  script=${script//\\//}            # Windows-opened folder: VS Code passes jobs\x.sh
+  [[ -f $script ]] || die "usage: scc-submit [--check] JOB_SCRIPT   (or: scc-preview JOB_SCRIPT)"
+  [[ $script != /* && $script != ../* && $script != [A-Za-z]:* ]] || die "job script must be inside this project"
+
+  # ---- parse #$ directives ----
+  P=""; cwd=0; buyin=0; hrt=""; t=""; tc=""; slots=1; errs=0
+  gpus=""; gpu_c=""; gpu_type=""; gpu_mem=""
+  local line r res
+  set -f
+  while read -r line; do
+    set -- ${line#'#$'}
+    while (( $# )); do
+      case $1 in
+        '#'*) break;;                                   # trailing comment
+        -P)  P=${2:-};  shift 2 || shift;;
+        -cwd) cwd=1; shift;;
+        -t)  t=${2:-};  shift 2 || shift;;
+        -tc) tc=${2:-}; shift 2 || shift;;
+        -pe) slots=${3:-1}; shift 3 || shift $#;;
+        -l)  IFS=, read -ra res <<< "${2:-}"
+             for r in "${res[@]}"; do
+               case $r in
+                 buyin) buyin=1;;
+                 h_rt=*) hrt=${r#h_rt=};;
+                 gpus=*) gpus=${r#gpus=};;
+                 gpu_c=*) gpu_c=${r#gpu_c=};;
+                 gpu_type=*) gpu_type=${r#gpu_type=};;
+                 gpu_memory=*) gpu_mem=${r#gpu_memory=};;
+               esac
+             done
+             shift 2 || shift;;
+        *) shift;;
+      esac
+    done
+  done < <(grep -E '^#\$' "$script" || true)
+  set +f
+
+  # ---- checks ----
+  head -1 "$script" | grep -q '^#!/bin/bash -l' || warn "first line should be '#!/bin/bash -l' (needed for module load)"
+  (( cwd )) || warn "no '#\$ -cwd': the job will start in your home directory, not the project"
+  [[ -z $(tail -c1 "$script") ]] || { echo "✗ file must end with a newline"; errs=1; }
+  if grep -q $'\r' "$script"; then   # e.g. saved from a Windows-opened VS Code window
+    echo "✗ job script has Windows (CRLF) line endings: click 'CRLF' in the VS Code status bar, choose LF, save"
+    errs=1
+  fi
+  local f
+  for f in jobs/*.tasks jobs/*.units; do
+    if [[ -f $f ]] && grep -q $'\r' "$f"; then
+      warn "$f has Windows (CRLF) line endings: its commands would end in a stray CR on the SCC; switch it to LF"
+    fi
+  done
+  [[ $P == "$PROJECT" ]] || { echo "✗ needs '#\$ -P $PROJECT' (found: '${P:-none}')"; errs=1; }
+  if [[ $REQUIRE_BUYIN == 1 && $buyin != 1 ]]; then echo "✗ needs '#\$ -l buyin'"; errs=1; fi
+  if [[ -z $hrt ]]; then echo "✗ needs an explicit '#\$ -l h_rt=HH:MM:SS'"; errs=1
+  elif (( $(secs "$hrt") < 0 || $(secs "$hrt") > $(secs "$MAX_HRT") )); then echo "✗ h_rt=$hrt exceeds $MAX_HRT"; errs=1; fi
+  [[ $slots =~ ^[0-9]+$ ]] || { echo "✗ can't read -pe slots ('$slots')"; errs=1; slots=1; }
+
+  ntasks=1
+  if [[ -n $t ]]; then
+    if [[ $t =~ ^([0-9]+)-([0-9]+)(:([0-9]+))?$ ]]; then
+      ntasks=$(( (BASH_REMATCH[2] - BASH_REMATCH[1]) / ${BASH_REMATCH[4]:-1} + 1 ))
+    else echo "✗ can't read -t '$t'"; errs=1; fi
+    if [[ -z $tc ]]; then echo "✗ array job needs '#\$ -tc N' (max $MAX_TC)"; errs=1
+    elif ! [[ $tc =~ ^[0-9]+$ ]] || (( tc > MAX_TC || tc * slots > MAX_CORES )); then
+      echo "✗ -tc $tc x $slots cores exceeds limits (tc ≤ $MAX_TC, cores ≤ $MAX_CORES)"; errs=1; fi
+  fi
+  check_gpus
+  check_pool
+
+  check_sccignore
+  build_excludes
+  job_includes "$script"
+  (( errs == 0 )) || die "fix the job script and try again"
+
+  # The SCC-side env is prepared at submit time by scc-env, once per lockfile
+  # (same key formula there); jobs get its path as SCC_ENV.
+  ENV_KEY=""
+  if [[ ${PY_ENV:-auto} != none && -f uv.lock ]]; then
+    ENV_KEY=$({ cat uv.lock; cat .python-version 2>/dev/null || true; } | sha256sum | cut -c1-12)
+  fi
+
+  # ---- summary ----
+  echo "──────── $script"
+  echo " project $P   buyin $([[ $buyin == 1 ]] && echo yes || echo no)   h_rt $hrt"
+  if [[ -n $t ]]; then echo " array $ntasks tasks, at most $tc at once, $slots core(s) each → ≤ $((tc*slots)) cores"
+  else echo " single job, $slots core(s)"; fi
+  if [[ -n $gpus ]]; then
+    local gsel=""
+    if [[ -n $gpu_c ]]; then gsel+=", gpu_c ≥ $gpu_c"; fi
+    if [[ -n $gpu_type ]]; then gsel+=", type $gpu_type"; fi
+    if [[ -n $gpu_mem ]]; then gsel+=", ≥ $gpu_mem each"; fi
+    gsel=${gsel#, }; gsel=${gsel:-any GPU}
+    local sharedg=${SHARED_GPUS:-2} k=0
+    if [[ $gpus =~ ^[1-9][0-9]*$ && $tc =~ ^[0-9]+$ ]]; then
+      k=$(( sharedg / gpus )); (( k <= tc )) || k=$tc
+    fi
+    if [[ -n $t && $gpus =~ ^[1-9][0-9]*$ && $tc =~ ^[0-9]+$ ]]; then
+      if (( tc * gpus > sharedg )); then
+        echo " GPUs $gpus per task → $((k * gpus)) at once in shared queues, ≤ $((tc * gpus)) with idle buy-in GPUs ($gsel)"
+      else echo " GPUs $gpus per task → ≤ $((tc * gpus)) at once ($gsel)"; fi
+    elif [[ -n $t ]]; then echo " GPUs $gpus per task ($gsel)"
+    else echo " GPUs $gpus ($gsel)$([[ $gpus =~ ^[0-9]+$ ]] && ((gpus > sharedg)) && echo ', idle buy-in nodes only')"; fi
+  fi
+  grep -E '^#\s*(SUMMARY|EST)' "$script" | sed 's/^#\s*/ /' || true
+  if [[ -n ${POOL_POINTS:-} ]]; then printf '%s' "$POOL_POINTS"; fi
+  if (( ${#ENVS[@]} )); then echo " not uploaded (local Python envs): ${ENVS[*]}"; fi
+  if [[ -n $ENV_KEY ]]; then echo " python env: uv.lock -> .envs/$ENV_KEY on the SCC (built at submit if new, else reused)"; fi
+  upload_preview
+  "$SCC_PY" -m scc_kit.jobs expect --script "$script" --hrt "$hrt" --ntasks "$ntasks" --tc "${tc:-1}" \
+    --gpus "${gpus:-0}" || true
+  return 0
+}

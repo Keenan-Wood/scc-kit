@@ -1,0 +1,38 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python3 tools/scc_jobs.py status)",
+      "Bash(python tools/scc_jobs.py status)",
+      "Bash(python3 tools/scc_jobs.py dashboard)",
+      "Bash(python tools/scc_jobs.py dashboard)",
+      "Bash(python3 tools/scc_pool.py status:*)",
+      "Bash(python tools/scc_pool.py status:*)",
+      "Bash(python3 tools/scc_pool.py check:*)",
+      "Bash(python tools/scc_pool.py check:*)",
+      "Bash(bash tools/scc-preview:*)",
+      "Bash(tools/scc-preview:*)",
+      "Bash(wsl *)"
+    ],
+    "deny": [
+      "Bash(ssh:*)",
+      "Bash(scp:*)",
+      "Bash(sftp:*)",
+      "Bash(rsync:*)",
+      "Bash(qsub:*)",
+      "Bash(qdel:*)",
+      "Bash(tools/scc-submit:*)",
+      "Bash(./tools/scc-submit:*)",
+      "Bash(bash tools/scc-submit:*)",
+      "Bash(tools/scc-task:*)",
+      "Bash(bash tools/scc-task:*)",
+      "Bash(python3 tools/scc_jobs.py watch:*)",
+      "Bash(python3 tools/scc_jobs.py start:*)",
+      "Bash(python3 tools/scc_jobs.py acct:*)",
+      "Bash(python3 tools/scc_jobs.py update:*)",
+      "Bash(python3 tools/scc_jobs.py mark-fetched:*)",
+      "Bash(python3 tools/scc_jobs.py cancel:*)"
+    ],
+    "ask": [
+    ]
+  }
+}

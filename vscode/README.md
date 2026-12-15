@@ -1,0 +1,48 @@
+# SCC Jobs
+
+The VS Code front end of **scc-kit** (the `scc` command, installed in WSL). It shows the local job record (`.scc/jobs.json`) in the status bar, and runs `scc` for everything else: **SCC: New Job…**, **SCC: Submit Job Script** (Ctrl+Alt+S, or the cloud button on `jobs/*.sh` and `jobs/*.py`), **Open Session**, **Refresh Queue** (Ctrl+Alt+Q), **Fetch Results**, **Cancel Job…**, **Open/Show Settings**, **Set Up Project**, **Check Setup**. The same commands appear under **Tasks: Run Task → scc**; no `.vscode/tasks.json` is needed. The extension itself never writes the record or contacts the SCC.
+
+It works in folders opened in Windows (it runs `scc` through `wsl.exe` and keeps WSL running while needed) or through WSL. It activates in projects with `scc.toml` or `[tool.scc]` in `pyproject.toml`; in an old-style project (`tools/scc.conf`) it offers to migrate it with `scc init`. If `scc` can't be found, it offers to install it; `scc.cliPath` names it explicitly. The **Get started with SCC Jobs** walkthrough covers the setup.
+
+## Status bar
+
+The status bar shows the first state that applies:
+
+| Shows | Meaning |
+|---|---|
+| `$(error) sweep 2 failed` (red) | Tasks failed, or a job is in an error state (`Eqw`). The red clears once you open the job list. |
+| `$(debug-pause) sweep 2 stopped · resubmit` (amber) | Tasks saved their work and stopped before the time limit (exit 3, `RESUME_EXIT`); resubmit the job to continue. Clears once you open the job list. |
+| `$(lock) sweep 12/40 · log in` (amber) | Jobs are active, but the SCC session is closed, so polling and fetching are paused. |
+| `$(server-process) sweep 12/40 · ~18m` | Running: tasks done out of total, and the estimated time left. Shows "overdue" after the expected end. |
+| `$(clock) sweep queued` | Waiting in the queue. |
+| `$(cloud-download) sweep done · fetching` | Finished; results are being fetched. |
+| `$(pass) sweep 40 ok` | Finished and fetched. Clears once you open the job list. |
+| `$(server)` | Nothing to report. Click it for the job list and actions. |
+
+With several jobs, the name becomes "N jobs" and the counts are summed. A trailing `$(debug-disconnect)` means jobs are active but the watcher isn't running, so nothing polls automatically.
+
+**Hover** to see each job's progress bar, times, cores and GPUs, and its SUMMARY line, plus recent results, the watcher's next poll, and buttons for Jobs, Open session, Refresh and Dashboard.
+
+**Click** to open the job list. Choose a job to open its log; for arrays you pick a task log, with failed tasks listed first, then stopped ones. The list also has these actions:
+- Open session (password + Duo)
+- Start watching jobs
+- Refresh queue (contacts the SCC)
+- Open dashboard
+- Job status
+
+## Notifications
+
+The setting `scc.notifications` controls pop-ups:
+- `all` (default): when a job's results are fetched, when tasks fail or a job hits an error state, and when the SCC session closes while jobs are active;
+- `failures`: only failures, error states and a closed session;
+- `off`: no pop-ups.
+
+## Install and update
+
+The extension comes with the `scc` command, at the same version:
+
+```bash
+scc extension install
+```
+
+Then reload open VS Code windows. After `uv tool upgrade scc-kit`, run it again (VS Code also offers to when the versions differ).

@@ -1,0 +1,163 @@
+{
+  "name": "scc-status",
+  "displayName": "SCC Jobs",
+  "description": "Make, submit and follow BU SCC batch jobs from VS Code: the front end of the scc command (scc-kit).",
+  "version": "1.0.0",
+  "publisher": "local",
+  "license": "UNLICENSED",
+  "private": true,
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "extensionKind": [
+    "ui",
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "SCC Jobs runs the scc command, which reads the project's settings and job scripts."
+    },
+    "virtualWorkspaces": false
+  },
+  "main": "./src/extension.js",
+  "activationEvents": [
+    "workspaceContains:scc.toml",
+    "workspaceContains:pyproject.toml",
+    "workspaceContains:.scc/jobs.json",
+    "workspaceContains:tools/scc_jobs.py",
+    "onTaskType:scc"
+  ],
+  "contributes": {
+    "commands": [
+      { "command": "scc.submit", "title": "Submit Job Script", "category": "SCC", "icon": "$(cloud-upload)" },
+      { "command": "scc.newJob", "title": "New Job…", "category": "SCC" },
+      { "command": "scc.showJobs", "title": "Show Jobs", "category": "SCC" },
+      { "command": "scc.openSession", "title": "Open Session (password + Duo)", "category": "SCC" },
+      { "command": "scc.refresh", "title": "Refresh Queue", "category": "SCC" },
+      { "command": "scc.fetch", "title": "Fetch Results", "category": "SCC" },
+      { "command": "scc.cancelJob", "title": "Cancel Job (qdel)…", "category": "SCC" },
+      { "command": "scc.status", "title": "Job Status", "category": "SCC" },
+      { "command": "scc.openDashboard", "title": "Open Dashboard", "category": "SCC" },
+      { "command": "scc.watch", "title": "Watch Jobs", "category": "SCC" },
+      { "command": "scc.init", "title": "Set Up Project", "category": "SCC" },
+      { "command": "scc.openSettings", "title": "Open Settings", "category": "SCC" },
+      { "command": "scc.showSettings", "title": "Show Settings", "category": "SCC" },
+      { "command": "scc.doctor", "title": "Check Setup", "category": "SCC" },
+      { "command": "scc.installCli", "title": "Install the scc Command (WSL)", "category": "SCC" }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "scc.submit",
+          "when": "scc.active && resourceDirname =~ /[\\\\/]jobs$/ && resourceExtname =~ /^\\.(sh|py)$/",
+          "group": "navigation"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "scc.submit",
+          "when": "scc.active && resourceDirname =~ /[\\\\/]jobs$/ && resourceExtname =~ /^\\.(sh|py)$/",
+          "group": "scc"
+        }
+      ],
+      "commandPalette": [
+        { "command": "scc.submit", "when": "scc.active" },
+        { "command": "scc.showJobs", "when": "scc.active" },
+        { "command": "scc.openSession", "when": "scc.active" },
+        { "command": "scc.refresh", "when": "scc.active" },
+        { "command": "scc.fetch", "when": "scc.active" },
+        { "command": "scc.cancelJob", "when": "scc.active" },
+        { "command": "scc.status", "when": "scc.active" },
+        { "command": "scc.openDashboard", "when": "scc.active" },
+        { "command": "scc.watch", "when": "scc.active" }
+      ]
+    },
+    "keybindings": [
+      { "command": "scc.submit", "key": "ctrl+alt+s", "mac": "cmd+alt+s", "when": "scc.active && editorTextFocus" },
+      { "command": "scc.refresh", "key": "ctrl+alt+q", "mac": "cmd+alt+q", "when": "scc.active" }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "scc",
+        "required": ["task"],
+        "properties": {
+          "task": {
+            "type": "string",
+            "description": "Which SCC command to run.",
+            "enum": ["submit-check", "submit", "session", "queue", "fetch", "cancel", "status", "dashboard", "watch", "config", "doctor", "init", "new"]
+          },
+          "file": { "type": "string", "description": "submit-check, submit: the job script, relative to the project (e.g. ${relativeFile})." },
+          "id": { "type": "string", "description": "cancel: the job id." }
+        }
+      }
+    ],
+    "configuration": {
+      "title": "SCC Jobs",
+      "properties": {
+        "scc.notifications": {
+          "type": "string",
+          "enum": ["all", "failures", "off"],
+          "enumDescriptions": [
+            "Notify when a job's results are fetched, when tasks fail or stop, when a job is in an error state, and when the SCC session closes while jobs are active.",
+            "Only failures, stopped tasks, error states and a closed SCC session.",
+            "No notifications; the status bar still shows everything."
+          ],
+          "default": "all",
+          "description": "When SCC Jobs shows a notification."
+        },
+        "scc.autoStartWatcher": {
+          "type": "boolean",
+          "default": true,
+          "description": "Start the job watcher automatically when jobs are active but it isn't running (e.g. after a restart, or when sleep shut WSL down); at most once every 10 minutes."
+        },
+        "scc.cliPath": {
+          "type": "string",
+          "default": "",
+          "description": "The scc command inside WSL, if it isn't on the login shell's PATH (e.g. /home/you/.local/bin/scc). Empty: scc."
+        },
+        "scc.installSource": {
+          "type": "string",
+          "default": "git+https://github.com/Keenan-Wood/scc-kit",
+          "description": "Where 'SCC: Install the scc Command' gets scc-kit (uv tool install SOURCE)."
+        }
+      }
+    },
+    "walkthroughs": [
+      {
+        "id": "scc.start",
+        "title": "Get started with SCC Jobs",
+        "description": "Submit and follow BU SCC jobs from VS Code.",
+        "steps": [
+          {
+            "id": "install",
+            "title": "Install the scc command in WSL",
+            "description": "The kit runs inside WSL (ssh, rsync, the SSH session).\n[Install it](command:scc.installCli)",
+            "media": { "markdown": "walkthrough/install.md" }
+          },
+          {
+            "id": "ssh",
+            "title": "Set up SSH to the SCC",
+            "description": "One Host block in WSL's ~/.ssh/config lets every command reuse one login.\n[Check setup](command:scc.doctor)",
+            "media": { "markdown": "walkthrough/ssh.md" }
+          },
+          {
+            "id": "project",
+            "title": "Set up this project",
+            "description": "Asks where the project lives on the SCC and writes its settings.\n[Set Up Project](command:scc.init)",
+            "media": { "markdown": "walkthrough/project.md" }
+          },
+          {
+            "id": "job",
+            "title": "Make and submit a job",
+            "description": "The wizard turns a Python function or a command into a job script.\n[New Job](command:scc.newJob)",
+            "media": { "markdown": "walkthrough/job.md" }
+          }
+        ]
+      }
+    ]
+  }
+}

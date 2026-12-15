@@ -1,0 +1,111 @@
+import json
+import shutil
+import time
+from pathlib import Path
+
+from scc_kit.init import POINTER
+
+OLD = Path(__file__).parent / "data" / "oldkit"
+
+
+def test_fresh_project_files(proj):
+    assert (proj / "scc.toml").is_file()
+    assert (proj / ".sccignore").is_file()
+    md = (proj / ".claude" / "scc.md").read_text()
+    assert md.startswith("<!-- scc-kit ") and "project `lab`" in md and "@@" not in md
+    assert (proj / "CLAUDE.md").read_text().strip().endswith(POINTER)
+    s = json.loads((proj / ".claude" / "settings.json").read_text())["permissions"]
+    assert "Bash(scc preview:*)" in s["allow"] and "Bash(scc submit:*)" in s["deny"]
+    assert not (proj / "tools").exists() and not (proj / ".vscode").exists()
+
+
+def test_rerun_is_unchanged(proj, scc):
+    r = scc(proj, "init", "--yes", "--extension", "no")
+    assert "0 change(s)" in r.stdout, r.stdout
+
+
+def test_claude_md_pointer_appended_once(tmp_path, scc):
+    p = tmp_path / "p"
+    p.mkdir()
+    (p / "CLAUDE.md").write_text("# My project\n\nUse ruff.\n")
+    for _ in range(2):
+        scc(p, "init", "--yes", "--project", "lab", "--remote-dir", "/projectnb/lab/p", "--extension", "no")
+    text = (p / "CLAUDE.md").read_text()
+    assert text.startswith("# My project") and text.count(POINTER) == 1
+
+
+def make_old_project(root: Path) -> Path:
+    """An old scc-install layout, as projects had before the rework."""
+    (root / "tools").mkdir(parents=True)
+    shutil.copy(OLD / "scc.conf", root / "tools" / "scc.conf")
+    for name in ("scc-submit", "scc_jobs.py", "scc_jobs.py.bak", "scc_jobs.py.bak.1", "scc-lib.sh", "scc_pool.py"):
+        (root / "tools" / name).write_text("# old kit file\n")
+    (root / "tools" / "my_helper.py").write_text("# the project's own tool\n")
+    (root / "scc-status" / "src").mkdir(parents=True)
+    (root / "scc-status" / "src" / "model.js").write_text("// old\n")
+    (root / "jobs").mkdir()
+    shutil.copy(OLD / "TEMPLATE.sh", root / "jobs" / "TEMPLATE.sh")
+    shutil.copy(OLD / "TEMPLATE_pool.sh", root / "jobs" / "sweep_pool.sh")
+    tasks = json.loads((OLD / "tasks.json").read_text())
+    tasks["tasks"].append({"label": "my build", "type": "shell", "command": "make"})
+    (root / ".vscode").mkdir()
+    (root / ".vscode" / "tasks.json").write_text(json.dumps(tasks))
+    (root / ".claude").mkdir()
+    settings = json.loads((OLD / "claude-settings.json").read_text())
+    settings["permissions"]["allow"].append("Bash(make:*)")
+    (root / ".claude" / "settings.json").write_text(json.dumps(settings))
+    (root / "CLAUDE.md").write_text("# Notes\n\nKeep this.\n\n" + (OLD / "CLAUDE-section.md").read_text()
+                                    + "\n## Other\n\nAnd this.\n")
+    (root / ".scc").mkdir()
+    (root / ".scc" / "jobs.json").write_text('{"jobs": {}}\n')
+    return root
+
+
+def test_migration(tmp_path, scc):
+    p = make_old_project(tmp_path / "old")
+    r = scc(p, "init", "--yes", "--extension", "no")
+    # settings: lab-wide values to your defaults, the rest to the project
+    user = (tmp_path / "user" / "config.toml").read_text()
+    assert 'project = "yourproject"' in user and 'host = "scc"' in user
+    proj = (p / "scc.toml").read_text()
+    assert 'remote_dir = "/projectnb/yourproject/you/myproject"' in proj
+    assert 'job_name = "MyJob"' in proj
+    out = json.loads(scc(p, "config", "--json").stdout)
+    assert out["errors"] == []
+    # old kit files moved, the project's own kept
+    assert sorted(x.name for x in (p / "tools").iterdir()) == ["my_helper.py"]
+    assert (p / ".scc" / "old-kit" / "tools" / "scc.conf").is_file()
+    assert (p / ".scc" / "old-kit" / "tools" / "scc_jobs.py.bak.1").is_file()
+    assert not (p / "scc-status").exists() and (p / ".scc" / "old-kit" / "scc-status").is_dir()
+    # tasks: kit tasks and inputs gone, the user's kept
+    t = json.loads((p / ".vscode" / "tasks.json").read_text())
+    assert [x["label"] for x in t["tasks"]] == ["my build"] and t.get("inputs", []) == []
+    # permissions: old kit rules swapped for new, the user's kept
+    s = json.loads((p / ".claude" / "settings.json").read_text())["permissions"]
+    flat = s["allow"] + s["deny"]
+    assert not any("tools/scc" in r for r in flat) and "Bash(wsl *)" not in flat
+    assert "Bash(make:*)" in s["allow"] and "Bash(scc submit:*)" in s["deny"]
+    # CLAUDE.md: the section is now one pointer; the rest kept
+    md = (p / "CLAUDE.md").read_text()
+    assert md.count("## SCC batch jobs") == 1 and POINTER in md and "Keep this." in md and "And this." in md
+    assert "Required directives" not in md
+    # job scripts: tools/scc_pool.py rewritten
+    assert '"$SCC_KIT/scc_pool.py" run' in (p / "jobs" / "sweep_pool.sh").read_text()
+    assert (p / ".scc" / "jobs.json").read_text() == '{"jobs": {}}\n'
+    # a second run finds nothing to do
+    r = scc(p, "init", "--yes", "--extension", "no")
+    assert "0 change(s)" in r.stdout, r.stdout
+
+
+def test_migration_refused_while_old_watcher_runs(tmp_path, scc):
+    p = make_old_project(tmp_path / "old")
+    (p / ".scc" / "watch.heartbeat").write_text(f"{time.time()}\n")
+    r = scc(p, "init", "--yes", "--extension", "no", check=False)
+    assert r.returncode == 1 and "old-style watcher is running" in r.stderr
+    assert (p / "tools" / "scc.conf").is_file()
+
+
+def test_old_layout_commands_point_to_init(tmp_path, scc):
+    p = make_old_project(tmp_path / "old")
+    r = scc(p, "status", check=False)
+    assert r.returncode == 2 and "scc init" in r.stderr

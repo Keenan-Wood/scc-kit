@@ -1,0 +1,544 @@
+// @ts-check
+'use strict';
+/**
+ * SCC Jobs: the VS Code side of scc-kit. It shows the job record (.scc/jobs.json) in the
+ * status bar and runs the `scc` command (installed in WSL) for everything else: its tasks
+ * (type "scc") and commands need no .vscode/tasks.json. It never writes the record itself.
+ */
+const vscode = require('vscode');
+const model = require('./model');
+const ui = require('./ui');
+const cli = require('./cli');
+
+const CHECK_MAX_AGE = 600;      // s: an older check result is not offered
+const POLL_MS = 30_000;         // re-render relative times; re-check files in case events were missed
+const CONFIG_MS = 600_000;      // re-read the settings (polling rates) at least this often
+const DEBOUNCE_MS = 250;
+const decoder = new TextDecoder();
+
+/**
+ * The SCC tasks: [scc subcommand args, presentation]. "wrap" runs it through `scc task`
+ * (logged to .scc/tasks.log; on failure the terminal waits for Enter); "keepalive" also
+ * keeps WSL running in Windows windows.
+ * @type {Record<string, {label: string, args: (d: any) => string[], wrap?: string[], keepalive?: boolean,
+ *   reveal?: 'always'|'silent'|'never', keep?: boolean, dedicated?: boolean, focus?: boolean, detail: string}>}
+ */
+const TASKS = {
+  'submit-check': { label: 'submit: check this job script', args: d => ['submit', '--precheck', d.file],
+    wrap: ['submit-check'], detail: 'check, then confirm in a picker (Ctrl+Alt+S)' },
+  submit: { label: 'submit (confirmed)', args: d => ['submit', '--yes', d.file], wrap: ['submit'],
+    keepalive: true, dedicated: true, focus: true, detail: 'copy the project to the SCC and qsub' },
+  session: { label: 'open session (password + Duo)', args: () => ['session'], wrap: ['session'],
+    keepalive: true, dedicated: true, focus: true, detail: 'log in once; later commands reuse it' },
+  queue: { label: 'my queue', args: () => ['queue'], wrap: ['queue'], keepalive: true,
+    detail: 'check the queue now; record and fetch finished jobs' },
+  fetch: { label: 'fetch results', args: () => ['fetch'], wrap: ['fetch'], keepalive: true,
+    detail: 'copy results/ and logs/ back' },
+  cancel: { label: 'cancel job', args: d => ['cancel', d.id, '--yes'], wrap: ['cancel'], keepalive: true,
+    focus: true, detail: 'qdel a job of this project' },
+  status: { label: 'job status', args: () => ['status'], wrap: ['--pause', '--nolog', 'status'],
+    detail: 'the local job record' },
+  dashboard: { label: 'dashboard', args: () => ['dashboard', '--open'], reveal: 'silent', detail: 'open .scc/dashboard.html' },
+  watch: { label: 'watch jobs', args: () => ['watch'], wrap: ['--nolog', 'watch'], keepalive: true, dedicated: true,
+    detail: 'the polling loop, in a terminal' },
+  config: { label: 'show settings', args: () => ['config'], keep: true, detail: 'every setting and where it comes from' },
+  doctor: { label: 'check setup', args: () => ['doctor'], keep: true, detail: 'SSH, settings, extension' },
+  init: { label: 'set up project', args: () => ['init'], keep: true, focus: true, detail: 'scc init: settings and project files' },
+  new: { label: 'new job', args: () => ['new'], keep: true, focus: true, detail: 'the job wizard (scc new)' },
+};
+
+/** @param {vscode.ExtensionContext} context */
+async function activate(context) {
+  const folders = vscode.workspace.workspaceFolders || [];
+  /** @type {vscode.WorkspaceFolder|undefined} */
+  let folder = await kitFolder(folders);
+  const home = folder || folders[0];
+  /** @type {ReturnType<typeof startProject>|undefined} */
+  let project;
+
+  // ---------------------------------------------------------------- tasks
+  /** @param {string} name @param {any} [d] */
+  function makeTask(name, d = {}, f = home) {
+    const spec = TASKS[name];
+    if (!spec || !f) return undefined;
+    const args = spec.wrap ? ['task', ...spec.wrap, '--', ...spec.args(d)] : spec.args(d);
+    const task = new vscode.Task({ type: 'scc', task: name, ...d }, f, spec.label, 'scc',
+      cli.taskExecution(args, f), []);
+    task.detail = spec.detail;
+    task.presentationOptions = {
+      reveal: spec.reveal === 'silent' ? vscode.TaskRevealKind.Silent : vscode.TaskRevealKind.Always,
+      panel: spec.dedicated ? vscode.TaskPanelKind.Dedicated : vscode.TaskPanelKind.Shared,
+      clear: true, focus: Boolean(spec.focus), close: !spec.keep,
+    };
+    return task;
+  }
+
+  /** @param {string} name @param {any} [d] */
+  async function runTask(name, d = {}) {
+    const f = folder || home;
+    if (!f) {
+      void vscode.window.showWarningMessage('SCC: open a project folder first.');
+      return undefined;
+    }
+    if (TASKS[name].keepalive && cli.needsKeepalive(f)) cli.spawnDetached(['keepalive'], f);
+    const task = makeTask(name, d, f);
+    return task ? vscode.tasks.executeTask(task) : undefined;
+  }
+
+  const provider = vscode.tasks.registerTaskProvider('scc', {
+    provideTasks: () => (home ? Object.keys(TASKS).filter(n => !['submit', 'cancel'].includes(n))
+      .map(n => makeTask(n, n === 'submit-check' ? { file: '${relativeFile}' } : {})).filter(Boolean) : []),
+    resolveTask: t => (TASKS[t.definition.task] ? makeTask(t.definition.task, t.definition,
+      typeof t.scope === 'object' ? t.scope : home) : undefined),
+  });
+
+  // ---------------------------------------------------------------- submitting
+  /** @type {boolean|undefined} for test/integration.js: answer the next picker without UI */
+  let testAnswer;
+
+  /** scc.submit: check the job script (open, or chosen in the explorer); then the picker. @param {vscode.Uri} [uri] */
+  async function submit(uri) {
+    if (!folder) return needProject();
+    const target = uri instanceof vscode.Uri ? uri : vscode.window.activeTextEditor?.document.uri;
+    if (!target) return void vscode.window.showInformationMessage('SCC: open a job script (jobs/NAME.sh or a spec jobs/NAME.py) to submit it.');
+    const doc = vscode.workspace.textDocuments.find(d => d.uri.toString() === target.toString());
+    if (doc && doc.isDirty) await doc.save();
+    const rel = vscode.workspace.asRelativePath(target, false).replace(/\\/g, '/');
+    if (rel === target.fsPath || rel.startsWith('/') || !/\.(sh|py)$/.test(rel)) {
+      return void vscode.window.showWarningMessage(`SCC: ${rel} is not a job script (.sh) or job spec (.py) in this project.`);
+    }
+    await runTask('submit-check', { file: rel });
+  }
+
+  /** The check passed: show its key points; on Submit, run the submit task for that script. */
+  async function offerSubmit() {
+    const f = folder;
+    if (!f) return;
+    const text = await readText(f, '.scc/submit-check.json');
+    /** @type {{script: string, at: number, points: string[], warnings: string[]}|null} */
+    let check = null;
+    try { check = text ? JSON.parse(text) : null; } catch { /* treated as missing */ }
+    if (!check || Date.now() / 1000 - check.at > CHECK_MAX_AGE) {
+      void vscode.window.showWarningMessage('SCC: the check left no result to confirm. Run SCC: Submit Job Script again.');
+      return;
+    }
+    const ok = testAnswer ?? await confirmSubmit(check);
+    testAnswer = undefined;
+    if (ok) await runTask('submit', { file: check.script });
+  }
+
+  /** @param {{script: string, points: string[], warnings: string[]}} check */
+  function confirmSubmit(check) {
+    const qp = vscode.window.createQuickPick();
+    qp.title = `Submit ${check.script} to the SCC?`;
+    qp.placeholder = check.warnings.length
+      ? `Checks passed with ${check.warnings.length} warning(s), listed below`
+      : 'Checks passed: review the request below';
+    qp.ignoreFocusOut = true;
+    qp.matchOnDescription = qp.matchOnDetail = true;
+    const yes = { label: '$(cloud-upload) Submit', description: 'copy the project to the SCC and qsub' };
+    const no = { label: "$(close) Don't submit" };
+    const sep = (/** @type {string} */ label) => ({ label, kind: vscode.QuickPickItemKind.Separator });
+    qp.items = [
+      yes, no,
+      ...(check.warnings.length ? [sep('Warnings'), ...check.warnings.map(w => ({ label: `$(warning) ${w}` }))] : []),
+      sep('Check'), ...check.points.map(pt => ({ label: `$(info) ${pt}` })),
+    ];
+    return new Promise(resolve => {
+      qp.onDidAccept(() => {
+        const pick = qp.selectedItems[0];
+        if (pick === yes || pick === no) { resolve(pick === yes); qp.hide(); }
+      });
+      qp.onDidHide(() => { resolve(false); qp.dispose(); });
+      qp.show();
+    });
+  }
+
+  /** @param {vscode.TaskProcessEndEvent} e */
+  async function afterTask(e) {
+    const def = e.execution.task.definition;
+    if (def.type !== 'scc') return;
+    if (def.task === 'submit-check' && e.exitCode === 0) void offerSubmit();
+    if (def.task === 'init' && e.exitCode === 0 && !project) {         // a project now: start the status bar
+      folder = await kitFolder(folders);
+      if (folder) project = startProject(folder);
+    }
+  }
+
+  // ---------------------------------------------------------------- cancelling
+  /** @param {unknown} [id] */
+  async function cancelJob(id) {
+    if (!project) return needProject();
+    const chosen = await project.chooseCancel(typeof id === 'string' ? id : undefined);
+    if (chosen) await runTask('cancel', { id: chosen });
+  }
+
+  // ---------------------------------------------------------------- settings
+  async function openSettings() {
+    const f = folder || home;
+    if (!f) return needProject();
+    const r = await cli.run(['config', 'path', '--json'], f);
+    if (r.code !== 0) return cliMissing(r);
+    /** @type {{user: string, project: string|null, project_table: string|null}} */
+    const paths = JSON.parse(r.stdout);
+    const items = [
+      ...(paths.project ? [{ label: '$(folder) This project', description: paths.project, which: 'project' }] : []),
+      { label: '$(account) Your defaults (all projects)', description: paths.user, which: 'user' },
+      { label: '$(list-flat) Show every setting and where it comes from', which: 'show' },
+    ];
+    const pick = await vscode.window.showQuickPick(items, { title: 'SCC settings' });
+    if (!pick) return;
+    if (pick.which === 'show') return void runTask('config');
+    const linux = pick.which === 'user' ? paths.user : /** @type {string} */ (paths.project);
+    const uri = await localUri(linux, f);
+    if (pick.which === 'user') {
+      try { await vscode.workspace.fs.stat(uri); } catch {
+        await vscode.workspace.fs.writeFile(uri, Buffer.from('# SCC kit: your defaults (run `scc init` in a project to fill them in)\n'));
+      }
+    }
+    const doc = await vscode.workspace.openTextDocument(uri);
+    const editor = await vscode.window.showTextDocument(doc);
+    if (paths.project_table && pick.which === 'project') {
+      const line = doc.getText().split('\n').findIndex(l => l.trim() === `[${paths.project_table}]`);
+      if (line >= 0) editor.revealRange(new vscode.Range(line, 0, line, 0), vscode.TextEditorRevealType.AtTop);
+    }
+  }
+
+  /** A Linux path reported by the CLI as a URI this window can open. @param {string} p @param {vscode.WorkspaceFolder} f */
+  async function localUri(p, f) {
+    if (cli.isRemoteWsl(f)) return f.uri.with({ path: p });
+    if (process.platform !== 'win32') return vscode.Uri.file(p);
+    const m = /^\/mnt\/([a-z])\/(.*)$/.exec(p);
+    if (m) return vscode.Uri.file(`${m[1].toUpperCase()}:/${m[2]}`);
+    return vscode.Uri.file(`\\\\wsl.localhost\\${await defaultDistro()}${p.replace(/\//g, '\\')}`);
+  }
+
+  async function defaultDistro() {
+    const { execFile } = require('child_process');
+    return new Promise(resolve => execFile('wsl.exe', ['-e', 'bash', '-c', 'echo -n "$WSL_DISTRO_NAME"'],
+      { windowsHide: true, timeout: 10_000 }, (_e, out) => resolve(String(out || 'Ubuntu').trim() || 'Ubuntu')));
+  }
+
+  // ---------------------------------------------------------------- CLI presence
+  /** @param {{code: number, stdout: string, stderr: string}} [r] */
+  async function cliMissing(r) {
+    const why = r && r.code !== 127 ? `: ${(r.stderr || r.stdout).trim().split('\n').slice(-1)[0]}` : '';
+    const choice = await vscode.window.showWarningMessage(
+      `SCC: the scc command isn't working in WSL${why}`, 'Install…', 'Settings');
+    if (choice === 'Install…') installCli();
+    else if (choice === 'Settings') void vscode.commands.executeCommand('workbench.action.openSettings', 'scc.cliPath');
+    return undefined;
+  }
+
+  function installCli() {
+    const source = vscode.workspace.getConfiguration('scc').get('installSource', 'git+https://github.com/Keenan-Wood/scc-kit');
+    const term = process.platform === 'win32' && !(home && cli.isRemoteWsl(home))
+      ? vscode.window.createTerminal({ name: 'Install scc (WSL)', shellPath: 'wsl.exe' })
+      : vscode.window.createTerminal({ name: 'Install scc' });
+    term.show();
+    term.sendText('# 1) uv (once), 2) the scc command, 3) the extension. Press Enter to run:', true);
+    term.sendText(`command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh; ~/.local/bin/uv tool install --force ${source} && ~/.local/bin/scc extension install`, false);
+  }
+
+  async function checkCli() {
+    if (!home) return;
+    const r = await cli.run(['--version'], home, 20_000);
+    if (r.code !== 0) return void cliMissing(r);
+    const ver = (r.stdout.match(/scc-kit (\S+)/) || [])[1];
+    const mine = context.extension.packageJSON.version;
+    if (ver && ver !== mine) {
+      const choice = await vscode.window.showInformationMessage(
+        `SCC: the scc command is ${ver} but this extension is ${mine}.`, 'Update extension');
+      if (choice) {
+        const res = await cli.run(['extension', 'install'], home, 120_000);
+        void vscode.window.showInformationMessage(res.code === 0 ? 'SCC: extension updated; reload the window.' : `SCC: ${res.stderr || res.stdout}`);
+      }
+    }
+  }
+
+  function needProject() {
+    void vscode.window.showInformationMessage('SCC: this folder isn\'t set up for the SCC yet.', 'Set Up Project')
+      .then(c => { if (c) void runTask('init'); });
+  }
+
+  // ---------------------------------------------------------------- wiring
+  const commands = {
+    'scc.submit': submit,
+    [ui.CMD.session]: () => runTask('session'),
+    [ui.CMD.refresh]: () => runTask('queue'),
+    'scc.fetch': () => runTask('fetch'),
+    [ui.CMD.dashboard]: () => runTask('dashboard'),
+    [ui.CMD.status]: () => runTask('status'),
+    [ui.CMD.watch]: () => runTask('watch'),
+    [ui.CMD.cancel]: cancelJob,
+    [ui.CMD.jobs]: () => (project ? project.showJobs() : needProject()),
+    'scc.init': () => runTask('init'),
+    'scc.openSettings': openSettings,
+    'scc.showSettings': () => runTask('config'),
+    'scc.doctor': () => runTask('doctor'),
+    'scc.newJob': () => (folder ? runTask('new') : needProject()),
+    'scc.installCli': installCli,
+  };
+  context.subscriptions.push(
+    provider,
+    ...Object.entries(commands).map(([id, fn]) => vscode.commands.registerCommand(id, fn)),
+    vscode.tasks.onDidEndTaskProcess(e => void afterTask(e)),
+  );
+
+  if (folder) project = startProject(folder);
+  void checkCli();
+  if (folder && !(await isNewStyle(folder))) {
+    void vscode.window.showInformationMessage(
+      'SCC: this project uses the old kit layout (tools/scc.conf). Migrate it with scc init.', 'Set Up Project')
+      .then(c => { if (c) void runTask('init'); });
+  }
+
+  // ---------------------------------------------------------------- the status bar (a set-up project)
+  /** @param {vscode.WorkspaceFolder} f */
+  function startProject(f) {
+    void vscode.commands.executeCommand('setContext', 'scc.active', true);
+    const file = (/** @type {string} */ p) => vscode.Uri.joinPath(f.uri, p);
+    const store = context.workspaceState;
+    /** @type {model.JobRecord|null} */ let rec = null;
+    /** @type {number|null} */ let heartbeat = null;
+    let polling = model.parsePolling('');
+    let recMtime = -1;
+    let configAt = 0;
+    const seen = new Set(/** @type {string[]} */ (store.get('seen', [])));
+    const notified = new Set(/** @type {string[]} */ (store.get('notified', [])));
+    /** @type {model.Model} */
+    let current = model.summarize(null, { now: Date.now() / 1000, heartbeat: null, seen });
+    const item = vscode.window.createStatusBarItem('scc.jobs', vscode.StatusBarAlignment.Left, 0);
+    item.name = 'SCC Jobs';
+    item.command = ui.CMD.jobs;
+
+    async function readConfig() {
+      configAt = Date.now();
+      const r = await cli.run(['config', 'show', '--json'], f);
+      if (r.code === 0) {
+        try { polling = model.pollingFrom(JSON.parse(r.stdout).values); } catch { /* keep defaults */ }
+      }
+    }
+
+    async function reload() {
+      if (Date.now() - configAt > CONFIG_MS) void readConfig().then(render);
+      try {
+        const st = await vscode.workspace.fs.stat(file('.scc/jobs.json'));
+        if (st.mtime !== recMtime) {
+          const text = await readText(f, '.scc/jobs.json');
+          if (text != null) { rec = JSON.parse(text); recMtime = st.mtime; }
+        }
+      } catch {
+        if (recMtime === -1) rec = null;
+      }
+      const hb = await readText(f, '.scc/watch.heartbeat');
+      heartbeat = hb == null ? null : model.parseHeartbeat(hb);
+      render();
+    }
+
+    function render() {
+      current = model.summarize(rec, { now: Date.now() / 1000, heartbeat, seen, polling });
+      const s = ui.statusBar(current);
+      item.text = s.text;
+      item.backgroundColor = s.tone ? new vscode.ThemeColor(`statusBarItem.${s.tone}Background`) : undefined;
+      item.accessibilityInformation = { label: s.a11y, role: 'button' };
+      const md = new vscode.MarkdownString(ui.tooltip(current, f.name), true);
+      md.isTrusted = { enabledCommands: Object.values(ui.CMD) };
+      item.tooltip = md;
+      item.show();
+      notify();
+      restartWatcher();
+    }
+
+    /** @type {number|null} */ let lastStart = null;
+    function restartWatcher() {
+      const enabled = vscode.workspace.getConfiguration('scc').get('autoStartWatcher', true);
+      if (!model.shouldStartWatcher(current, lastStart, enabled)) return;
+      lastStart = current.now;
+      if (cli.needsKeepalive(f)) cli.spawnDetached(['keepalive'], f);
+      cli.spawnDetached(['watch', '--start'], f);
+    }
+
+    function notify() {
+      if (!rec) return;
+      const level = vscode.workspace.getConfiguration('scc').get('notifications', 'all');
+      const fresh = ui.notices(current).filter(n => !notified.has(n.key));
+      const firstRun = !store.get('seeded');
+      for (const n of fresh) {
+        notified.add(n.key);
+        if (firstRun || level === 'off' || (level === 'failures' && n.severity !== 'warning')) continue;
+        const shown = n.severity === 'warning'
+          ? vscode.window.showWarningMessage(n.text, ...n.actions)
+          : vscode.window.showInformationMessage(n.text, ...n.actions);
+        void shown.then(choice => {
+          if (choice === 'Open log' && n.job) void openJob(n.job);
+          else if (choice === 'Dashboard') void runTask('dashboard');
+          else if (choice === 'Open session') void runTask('session');
+        });
+      }
+      if (fresh.length || firstRun) {
+        const ids = Object.keys(rec.jobs || {});
+        const keep = [...notified].filter(k => k.startsWith('session:') || ids.includes(k.split(':')[1]));
+        void store.update('notified', keep.slice(-500));
+        void store.update('seeded', true);
+      }
+    }
+
+    async function showJobs() {
+      for (const v of current.recent) seen.add(v.job.id);
+      void store.update('seen', [...seen].filter(id => rec && rec.jobs && id in rec.jobs));
+      render();
+      const cancelButton = { iconPath: new vscode.ThemeIcon('circle-slash'), tooltip: 'Cancel job (qdel)' };
+      const qp = vscode.window.createQuickPick();
+      qp.title = `SCC jobs · ${f.name}`;
+      qp.placeholder = current.empty ? 'No tracked jobs yet' : 'Select a job to open its log, or an action';
+      qp.matchOnDescription = qp.matchOnDetail = true;
+      qp.items = ui.pickEntries(current).map(e => ('separator' in e
+        ? { label: e.separator, kind: vscode.QuickPickItemKind.Separator }
+        : { ...e, alwaysShow: Boolean(e.command), buttons: e.cancellable ? [cancelButton] : [] }));
+      /** @type {{item: any, cancel: boolean}|undefined} */
+      const choice = await new Promise(resolve => {
+        qp.onDidAccept(() => resolve({ item: qp.selectedItems[0], cancel: false }));
+        qp.onDidTriggerItemButton(e => resolve({ item: e.item, cancel: true }));
+        qp.onDidHide(() => resolve(undefined));
+        qp.show();
+      });
+      qp.dispose();
+      const pick = choice && choice.item;
+      if (!pick) return;
+      if (choice.cancel && pick.job) await cancelJob(pick.job);
+      else if (pick.command) await vscode.commands.executeCommand(pick.command);
+      else if (pick.job) await openJob(pick.job);
+    }
+
+    /** Pick an active job (unless given) and confirm in a modal; the job id or undefined. @param {string} [id] */
+    async function chooseCancel(id) {
+      const active = current.active.filter(v => v.phase !== 'cancelling');
+      if (!id) {
+        if (!active.length) {
+          void vscode.window.showInformationMessage('SCC: no active jobs to cancel.');
+          return undefined;
+        }
+        const pick = await vscode.window.showQuickPick(active.map(v => ({
+          label: `$(circle-slash) ${v.job.name}`, id: v.job.id,
+          description: `${v.job.id} · ${v.running} running · ${v.queued} queued`,
+        })), { title: 'Cancel which SCC job?', placeHolder: 'The job is deleted with qdel after you confirm' });
+        if (!pick) return undefined;
+        id = pick.id;
+      }
+      const v = active.find(x => x.job.id === id);
+      if (!v) {
+        void vscode.window.showWarningMessage(`SCC: job ${id} is not active, so there is nothing to cancel.`);
+        return undefined;
+      }
+      const what = v.total > 1
+        ? `stops its ${v.running} running task(s) and removes ${v.queued} queued one(s)`
+        : v.running ? 'stops it' : 'removes it from the queue';
+      const ok = testCancel ?? await vscode.window.showWarningMessage(`Cancel SCC job ${v.job.name} (${id})?`, {
+        modal: true,
+        detail: `qdel ${what}. Logs and results written so far are fetched afterwards. This can't be undone.`,
+      }, 'Delete job (qdel)');
+      testCancel = undefined;
+      return ok && /^[0-9]+$/.test(id) ? id : undefined;
+    }
+
+    /** @param {string} id */
+    async function openJob(id) {
+      const job = rec && rec.jobs && rec.jobs[id];
+      if (!job) return;
+      const logs = await jobLogs(job);
+      if (!logs.length) {
+        const choice = await vscode.window.showInformationMessage(
+          `No log for ${job.name} (${id}) in logs/ yet. Logs arrive with the results.`, 'Open script');
+        if (choice) await vscode.window.showTextDocument(file(job.script));
+        return;
+      }
+      let target = logs[0];
+      if (logs.length > 1) {
+        const picked = await vscode.window.showQuickPick(logs.map(l => ({ ...l.item, log: l })), {
+          title: `${job.name} (${id}) · task logs`, placeHolder: 'Select a task log', matchOnDescription: true,
+        });
+        if (!picked) return;
+        target = picked.log;
+      }
+      await vscode.window.showTextDocument(target.uri, { preview: true });
+    }
+
+    /** @param {model.Job} job */
+    async function jobLogs(job) {
+      let names;
+      try { names = await vscode.workspace.fs.readDirectory(file('logs')); } catch { return []; }
+      const prefix = `${job.name}.${job.id}.`;
+      const tasks = job.tasks || {};
+      return names
+        .filter(([n, type]) => type === vscode.FileType.File && n.startsWith(prefix) && n.endsWith('.log'))
+        .map(([n]) => {
+          const tid = n.slice(prefix.length, -4);           // '' for the job's single log
+          const t = tasks[tid] || {};
+          const failed = t.state === 'failed';
+          const rank = failed ? 2 : t.state === 'stopped' ? 1 : 0;
+          const desc = [t.state, t.host, t.exit != null ? `exit ${t.exit}` : ''].filter(Boolean).join(' · ');
+          return {
+            uri: file(`logs/${n}`), rank, order: Number(tid) || 0,
+            item: { label: `${failed ? '$(error)' : rank ? '$(debug-pause)' : t.state === 'ok' ? '$(pass)' : '$(file)'} ${tid ? `task ${tid}` : n}`,
+              description: desc },
+          };
+        })
+        .sort((a, b) => b.rank - a.rank || a.order - b.order);
+    }
+
+    /** @type {boolean|undefined} */ let testCancel;
+    let timer = /** @type {NodeJS.Timeout|undefined} */ (undefined);
+    const soon = () => { clearTimeout(timer); timer = setTimeout(() => void reload(), DEBOUNCE_MS); };
+    const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(f, '.scc/{jobs.json,watch.heartbeat}'));
+    const confWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(f, '{scc.toml,pyproject.toml}'));
+    const interval = setInterval(() => void reload(), POLL_MS);
+    context.subscriptions.push(
+      item, watcher, confWatcher,
+      watcher.onDidChange(soon), watcher.onDidCreate(soon), watcher.onDidDelete(soon),
+      confWatcher.onDidChange(() => void readConfig().then(render)),
+      vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('scc')) render(); }),
+      { dispose: () => { clearInterval(interval); clearTimeout(timer); } },
+    );
+    void readConfig().then(reload);
+    void reload();
+    return { showJobs, chooseCancel, _testCancel: (/** @type {boolean} */ v) => { testCancel = v; } };
+  }
+
+  // for test/integration.js
+  return {
+    _testAnswerSubmit: (/** @type {boolean} */ ok) => { testAnswer = ok; },
+    _testAnswerCancel: (/** @type {boolean} */ ok) => project && project._testCancel(ok),
+    _folder: () => folder,
+    _makeTask: makeTask,
+  };
+}
+
+/** @param {vscode.WorkspaceFolder} f @param {string} p @returns {Promise<string|null>} */
+async function readText(f, p) {
+  try { return decoder.decode(await vscode.workspace.fs.readFile(vscode.Uri.joinPath(f.uri, p))); } catch { return null; }
+}
+
+/** @param {vscode.WorkspaceFolder} f */
+async function isNewStyle(f) {
+  if (await readText(f, 'scc.toml') != null) return true;
+  const py = await readText(f, 'pyproject.toml');
+  return py != null && /^\s*\[tool\.scc(\]|\.)/m.test(py);
+}
+
+/** The first folder set up for the kit: settings (new) or an old-style install or job record. @param {readonly vscode.WorkspaceFolder[]} folders */
+async function kitFolder(folders) {
+  for (const f of folders) {
+    if (await isNewStyle(f)) return f;
+  }
+  for (const f of folders) {
+    for (const p of ['tools/scc_jobs.py', '.scc/jobs.json']) {
+      if (await readText(f, p) != null) return f;
+    }
+  }
+  return undefined;
+}
+
+function deactivate() {}
+
+module.exports = { activate, deactivate };

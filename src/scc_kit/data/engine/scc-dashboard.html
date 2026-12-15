@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="30">
+<title>SCC jobs</title>
+<!-- Template for .scc/dashboard.html, written by tools/scc_jobs.py (the data replaces the
+     placeholder in the scc-data script tag). Self-contained: no network access. -->
+<style>
+:root {
+  --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #6b7280; --line: #e6e8ec; --track: #eef0f3;
+  --queued: #b6bcc6; --running: #3b82f6; --ok: #10b981; --failed: #ef4444; --warn: #f59e0b; --ended: #7c8aa0;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1115; --card: #171a21; --text: #e6e8ee; --muted: #8b93a3; --line: #252a35; --track: #222733;
+    --queued: #4b5563; --running: #60a5fa; --ok: #34d399; --failed: #f87171; --warn: #fbbf24; --ended: #94a3b8;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+       font: 14px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+main { max-width: 980px; margin: 0 auto; padding: 36px 22px 64px; }
+header { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 6px 24px; }
+h1 { font-size: 21px; font-weight: 650; margin: 0; letter-spacing: -0.01em; }
+h1 .proj { color: var(--muted); font-weight: 400; }
+.meta { color: var(--muted); font-size: 13px; display: flex; gap: 18px; flex-wrap: wrap; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
+h2 { font-size: 11.5px; text-transform: uppercase; letter-spacing: .09em; color: var(--muted);
+     font-weight: 600; margin: 34px 0 12px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px 22px 16px;
+        margin-bottom: 14px; }
+.top { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.name { font-weight: 620; font-size: 16px; }
+.id { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 13px; }
+.pill { font-size: 12px; padding: 1px 10px; border-radius: 999px; font-weight: 550; margin-left: auto;
+        border: 1px solid currentColor; }
+.summary { color: var(--muted); margin-top: 2px; }
+.bar { height: 6px; background: var(--track); border-radius: 3px; overflow: hidden; margin: 16px 0 5px; }
+.bar > div { height: 100%; border-radius: 3px; transition: width .6s ease; }
+.barlabel { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 12px;
+            font-variant-numeric: tabular-nums; }
+dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px 22px; margin: 16px 0 0; }
+dt { font-size: 10.5px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); }
+dd { margin: 1px 0 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.sub { color: var(--muted); font-size: 12px; }
+.desc { margin-top: 16px; padding: 2px 0 2px 14px; border-left: 3px solid var(--line); }
+.desc p { margin: 0 0 6px; }
+.desc p:last-child { margin-bottom: 0; }
+.tasks { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 18px; }
+.sq { width: 14px; height: 14px; border-radius: 3.5px; }
+.sq.running { animation: pulse 1.8s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .4; } }
+details { margin-top: 14px; }
+summary { cursor: pointer; color: var(--muted); font-size: 13px; user-select: none; }
+summary:hover { color: var(--text); }
+.tablewrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+th { text-align: left; font-weight: 550; color: var(--muted); font-size: 10.5px; text-transform: uppercase;
+     letter-spacing: .06em; }
+th, td { padding: 6px 14px 6px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+a { color: var(--running); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.note { color: var(--muted); font-size: 13px; margin-top: 12px; }
+.empty { color: var(--muted); padding: 4px 0 8px; }
+footer { margin-top: 44px; color: var(--muted); font-size: 12px; display: flex; flex-direction: column; gap: 10px; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; }
+.legend .sq { display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: -1px; }
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script id="scc-data" type="application/json">__SCC_DATA__</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("scc-data").textContent);
+const RUNNING = ["r", "t", "Rr", "Rt"];
+const COLOR = { queued: "var(--queued)", running: "var(--running)", ok: "var(--ok)", failed: "var(--failed)",
+                ended: "var(--ended)", error: "var(--failed)", hold: "var(--warn)", overdue: "var(--warn)",
+                cancelled: "var(--ended)", stopped: "var(--warn)" };
+const LABEL = { queued: "queued", running: "running", ok: "ok", failed: "failed", ended: "finished",
+                error: "error", hold: "on hold", stopped: "stopped (resubmit)" };
+const LIVE = [];
+const now = () => Date.now() / 1000;
+
+// ---------------------------------------------------------------- helpers (text only, never HTML)
+function el(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") e.className = v;
+    else if (k === "color") e.style.color = v;
+    else if (k === "bg") e.style.background = v;
+    else e.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k !== null && k !== undefined && k !== false && k !== "") e.append(k);
+  return e;
+}
+function live(fn, tag) {           // an element whose text is recomputed every second
+  const e = el(tag || "span");
+  const upd = () => { e.textContent = fn(); };
+  upd(); LIVE.push(upd);
+  return e;
+}
+const pad = n => String(n).padStart(2, "0");
+function clock(t) {
+  if (!t) return "–";
+  const d = new Date(t * 1000);
+  const hm = pad(d.getHours()) + ":" + pad(d.getMinutes());
+  return d.toDateString() === new Date().toDateString() ? hm : (d.getMonth() + 1) + "/" + d.getDate() + " " + hm;
+}
+function dur(s) {
+  s = Math.max(0, Math.round(s));
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
+  if (h >= 24) return Math.floor(h / 24) + "d " + (h % 24) + "h";
+  return h ? h + "h " + pad(m) + "m" : m ? m + "m " + pad(x) + "s" : x + "s";
+}
+const P = D.poll || {};
+function every(s) { return s % 60 ? dur(s) : s / 60 + " min"; }
+function rel(t) {
+  if (!t) return "–";
+  const s = t - now();
+  return s >= 0 ? "in " + dur(s) : dur(-s) + " ago";
+}
+function expand(spec, n) {
+  if (!spec) return Array.from({ length: Math.max(1, n || 1) }, (_, i) => String(i + 1));
+  const out = [];
+  for (const part of String(spec).split(",")) {
+    const m = part.match(/^([0-9]+)(?:-([0-9]+)(?::([0-9]+))?)?$/);
+    if (!m) return ["1"];
+    const a = +m[1], b = +(m[2] || m[1]), st = Math.max(1, +(m[3] || 1));
+    for (let i = a; i <= b; i += st) out.push(String(i));
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- state
+function taskClass(j, r) {
+  const s = r && r.state;
+  if (s === "failed" && j.cancelled_at) return "ended";       // killed by the qdel, not a failure
+  if (s === "ok" || s === "failed" || s === "ended" || s === "stopped") return s;
+  if (RUNNING.includes(s)) return "running";
+  if (s && s.includes("E")) return "error";
+  if (s && s.includes("h")) return "hold";
+  return j.state === "finished" ? "ended" : "queued";
+}
+function taskList(j) {
+  const t = j.tasks || {};
+  return expand(j.task_spec, j.ntasks).map(id => Object.assign({ id, cls: taskClass(j, t[id]) }, t[id] || {}));
+}
+function jobStatus(j, tasks) {
+  if (j.cancelled_at) {
+    if (j.state !== "finished") return ["cancelled", "cancelling"];
+    return ["cancelled", "cancelled" + (j.acct ? " · " + j.acct.ok + " ok before" : "")];
+  }
+  if (j.state === "finished") {
+    if (j.acct) {
+      const stopped = j.acct.stopped || 0, all = j.acct.ok + j.acct.failed + stopped;
+      if (j.acct.failed) return ["failed", j.acct.failed + " of " + all + " failed" + (stopped ? ", " + stopped + " stopped" : "")];
+      if (stopped) return ["stopped", stopped + " of " + all + " stopped · resubmit to continue"];
+      return ["ok", "completed"];
+    }
+    return ["ended", "finished"];
+  }
+  if (tasks.some(t => t.cls === "error")) return ["error", "error"];
+  if (j.state === "r") return ["running", "running"];
+  if (tasks.some(t => t.cls === "hold")) return ["hold", "on hold"];
+  return ["queued", j.state === "submitted" ? "submitted" : "queued"];
+}
+function counts(tasks) {
+  const c = {};
+  for (const t of tasks) c[t.cls] = (c[t.cls] || 0) + 1;
+  return c;
+}
+
+// ---------------------------------------------------------------- rendering
+function header() {
+  const watcherOn = D.heartbeat && now() - D.heartbeat < D.heartbeat_max;
+  return el("header", {},
+    el("h1", {}, "SCC jobs ", el("span", { class: "proj" }, "· " + D.project)),
+    el("div", { class: "meta" },
+      live(() => "queue checked " + (D.last_checked ? rel(D.last_checked) : "never")),
+      el("span", {}, el("span", { class: "dot", bg: watcherOn ? "var(--ok)" : "var(--queued)" }),
+        watcherOn ? live(() => "watcher running" + (D.next_due ? " · next poll " + rel(D.next_due) : ""))
+                  : "watcher not running"),
+      D.session_closed && D.jobs.some(j => j.state !== "finished")
+        ? el("span", {}, el("span", { class: "dot", bg: "var(--warn)" }),
+            "SCC session closed · polling paused · run SCC: open session")
+        : null,
+      live(() => "page " + rel(D.generated))));
+}
+
+function progress(j, status, tasks) {
+  const bar = el("div");
+  const label = el("div", { class: "barlabel" });
+  const left = el("span"), right = el("span");
+  label.append(left, right);
+  const upd = () => {
+    const t = now();
+    let frac = 0, color = COLOR[status], l = "", r = "";
+    if (j.state === "finished") {
+      const starts = tasks.map(x => x.start).filter(Boolean), ends = tasks.map(x => x.end).filter(Boolean);
+      const s0 = starts.length ? Math.min(...starts) : j.start, e0 = ends.length ? Math.max(...ends) : j.finished_at;
+      frac = 1;
+      l = s0 && e0 ? "ran " + dur(e0 - s0) + (j.expected_s ? " (expected " + dur(j.expected_s) + ")" : "") : "finished";
+      r = "finished " + clock(j.finished_at) + (j.acct || ends.length ? "" : " (seen leaving the queue)");
+    } else if (j.start) {
+      const el_ = t - j.start;
+      frac = j.expected_s ? Math.min(1, el_ / j.expected_s) : 0;
+      l = "running " + dur(el_) + (j.expected_s ? " of ~" + dur(j.expected_s) : "");
+      if (t > j.expected_end) { color = COLOR.overdue; r = "past expected end by " + dur(t - j.expected_end); }
+      else r = "expected end " + clock(j.expected_end) + " (" + rel(j.expected_end) + ")";
+    } else {
+      l = "waiting in queue " + dur(t - j.submitted);
+      r = "expected end ≥ " + clock(j.expected_end);
+    }
+    bar.style.width = (frac * 100).toFixed(1) + "%";
+    bar.style.background = color;
+    left.textContent = l; right.textContent = r;
+  };
+  upd(); LIVE.push(upd);
+  return [el("div", { class: "bar" }, bar), label];
+}
+
+function details(j, tasks) {
+  const c = counts(tasks);
+  const items = [];
+  const add = (k, ...v) => items.push(el("div", {}, el("dt", {}, k), el("dd", {}, ...v)));
+  add("Submitted", clock(j.submitted), " ", el("span", { class: "sub" }, live(() => rel(j.submitted))));
+  add("Started", j.start ? clock(j.start) : "–");
+  if (j.state === "finished") add("Finished", clock(j.finished_at));
+  else add("Expected end", clock(j.expected_end), " ", el("span", { class: "sub" }, live(() => rel(j.expected_end))));
+  if (j.state === "finished") add("Results", j.fetched_at ? "fetched " + clock(j.fetched_at) : "not fetched yet");
+  const parts = Object.entries(c).map(([k, n]) => n + " " + LABEL[k]);
+  add("Tasks", String(tasks.length), el("span", { class: "sub" }, tasks.length > 1 || j.state !== "finished" ? " · " + parts.join(" · ") : ""));
+  if (j.hrt) add("Time limit", j.hrt);
+  add("Cores", j.slots ? String(j.slots) + (tasks.length > 1 ? " per task" : "") : "–");
+  if (j.gpus) add("GPUs", String(j.gpus) + (tasks.length > 1 ? " per task" : ""));
+  if (j.expected_s) add("Expected time", dur(j.expected_s), el("span", { class: "sub" }, j.expected_src ? " · " + j.expected_src : ""));
+  add("Script", j.script || "–");
+  if (j.est) add("Estimate", j.est);
+  const jobLogs = (j.logs || []).filter(l => !l.task);
+  if (jobLogs.length) add("Log", ...jobLogs.map(l => el("a", { href: l.path }, l.path.split("/").pop())));
+  return el("dl", {}, items);
+}
+
+function taskTip(t) {
+  return ["task " + t.id, LABEL[t.cls], t.host, t.start ? "start " + clock(t.start) : "",
+          t.end ? "end " + clock(t.end) : t.ended_by ? "ended by " + clock(t.ended_by) : "",
+          t.wall != null ? "wall " + dur(t.wall) : "", t.exit != null ? "exit " + t.exit : "",
+          t.maxvmem ? "mem " + t.maxvmem : ""].filter(Boolean).join(" · ");
+}
+
+function taskTable(j, tasks) {
+  const logOf = {};
+  for (const l of j.logs || []) if (l.task) logOf[l.task] = l.path;
+  const shown = tasks.filter(t => t.cls !== "queued" || tasks.length <= 50).slice(0, 500);
+  const rows = shown.map(t => el("tr", {},
+    el("td", {}, t.id),
+    el("td", { color: COLOR[t.cls] }, LABEL[t.cls] + (t.failed && t.failed !== "0" && t.cls === "failed" ? " (" + t.failed + ")" : "")),
+    el("td", {}, t.host || "–"),
+    el("td", {}, t.start ? clock(t.start) : "–"),
+    el("td", {}, t.end ? clock(t.end) : t.ended_by ? "by " + clock(t.ended_by) : "–"),
+    el("td", {}, t.wall != null ? dur(t.wall) : t.start && t.cls === "running" ? live(() => dur(now() - t.start)) : "–"),
+    el("td", {}, t.exit != null ? String(t.exit) : "–"),
+    el("td", {}, t.maxvmem || "–"),
+    el("td", {}, logOf[t.id] ? el("a", { href: logOf[t.id] }, "log") : "")));
+  const key = "open-" + j.id;
+  const d = el("details", { open: sessionGet(key) ? "" : null },
+    el("summary", {}, "Task details"),
+    el("div", { class: "tablewrap" },
+      el("table", {},
+        el("thead", {}, el("tr", {}, ["Task", "State", "Host", "Start", "End", "Wall", "Exit", "Max mem", ""].map(h => el("th", {}, h)))),
+        el("tbody", {}, rows))),
+    shown.length < tasks.length ? el("div", { class: "note" }, (tasks.length - shown.length) + " queued task(s) not listed") : null);
+  d.addEventListener("toggle", () => sessionSet(key, d.open));
+  return d;
+}
+
+function card(j) {
+  const tasks = taskList(j);
+  const [status, text] = jobStatus(j, tasks);
+  const c = el("section", { class: "card" },
+    el("div", { class: "top" },
+      el("span", { class: "name" }, j.name),
+      el("span", { class: "id" }, "#" + j.id),
+      el("span", { class: "pill", color: COLOR[status] }, text)),
+    j.summary ? el("div", { class: "summary" }, j.summary) : null,
+    progress(j, status, tasks),
+    details(j, tasks));
+  if (j.description) c.append(el("div", { class: "desc" }, j.description.split("\n").map(p => el("p", {}, p))));
+  if (tasks.length > 1) c.append(el("div", { class: "tasks" },
+    tasks.map(t => el("div", { class: "sq " + t.cls, bg: COLOR[t.cls], title: taskTip(t) }))));
+  if (Object.keys(j.tasks || {}).length) c.append(taskTable(j, tasks));   // only with recorded task data
+  if (j.state === "finished" && !j.acct)
+    c.append(el("div", { class: "note" }, j.acct_error ? "No accounting record: " + j.acct_error
+                                                       : "No per-task results recorded (qacct) for this job."));
+  return c;
+}
+
+function sessionGet(k) { try { return sessionStorage.getItem(k) === "1"; } catch (e) { return false; } }
+function sessionSet(k, v) { try { sessionStorage.setItem(k, v ? "1" : "0"); } catch (e) { /* file:// may refuse */ } }
+
+function render() {
+  const app = document.getElementById("app");
+  const jobs = D.jobs || [];
+  const active = jobs.filter(j => j.state !== "finished").reverse();
+  const done = jobs.filter(j => j.state === "finished").sort((a, b) => (b.finished_at || 0) - (a.finished_at || 0));
+  app.append(...[header(),
+    el("h2", {}, "Active"), active.length ? active.map(card) : el("div", { class: "empty" }, "No active jobs."),
+    el("h2", {}, "Recently finished"), done.length ? done.map(card) : el("div", { class: "empty" }, "Nothing finished in the last 3 days."),
+    el("footer", {},
+      el("div", { class: "legend" }, ["queued", "running", "ok", "failed", "stopped", "ended", "hold"].map(k =>
+        el("span", {}, el("span", { class: "sq", bg: COLOR[k] }), LABEL[k]))),
+      el("div", {}, "From .scc/jobs.json. Tasks update when the watcher polls the queue: every " +
+        every(P.queue_s || 60) + " while a job waits to start, every 5 min near expected ends" +
+        (P.long_s > 0 ? ", every " + every(P.long_s) + " otherwise" : "") +
+        ". Run “SCC: my queue” to poll now. This page reloads every 30 s."))].flat());
+  setInterval(() => LIVE.forEach(f => f()), 1000);
+}
+
+window.addEventListener("beforeunload", () => {
+  try { sessionStorage.setItem("scrollY", String(window.scrollY)); } catch (e) { /* ignore */ }
+});
+render();
+try { const y = +sessionStorage.getItem("scrollY"); if (y) window.scrollTo(0, y); } catch (e) { /* ignore */ }
+</script>
+</body>
+</html>

@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Copy a project's Claude Code sessions from Windows into WSL, once, one way.
+
+Claude Code on Windows and in WSL keep separate data folders, so a folder opened
+through WSL can't /resume sessions started while it was opened in Windows. Run this
+from the project folder in WSL:
+
+  /path/to/scc-kit/extras/claude-sessions-to-wsl [PROJECT=.] [--dry-run]
+                                                [--win-claude DIR] [--wsl-claude DIR]
+
+Each Windows session (<id>.jsonl) not already on the WSL side is copied with only its
+per-line "cwd" rewritten (c:\\... or /c/... -> /mnt/c/...); memory files missing on the
+WSL side are copied too. Windows originals are never modified; nothing is overwritten.
+Afterwards, keep opening the folder through WSL and use /resume.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+DRY = False
+
+
+def encode(path):
+    return re.sub(r"[^A-Za-z0-9]", "-", path)
+
+
+def to_wsl(p):
+    """'c:\\Users\\x' or '/c/Users/x' -> '/mnt/c/Users/x'; anything else -> None."""
+    m = re.fullmatch(r"([A-Za-z]):[\\/](.*)", p) or re.fullmatch(r"/([A-Za-z])/(.*)", p)
+    if not m:
+        return None
+    return f"/mnt/{m[1].lower()}/" + m[2].replace("\\", "/")
+
+
+def windows_claude_dir(project):
+    try:
+        prof = subprocess.run(["cmd.exe", "/c", "echo %USERPROFILE%"], capture_output=True,
+                              text=True, timeout=10, cwd="/mnt/c").stdout.strip()
+        if prof and "%" not in prof:
+            wsl = subprocess.run(["wslpath", "-u", prof], capture_output=True, text=True,
+                                 timeout=10).stdout.strip()
+            if wsl and Path(wsl, ".claude").is_dir():
+                return Path(wsl, ".claude")
+    except (OSError, subprocess.SubprocessError):
+        pass
+    m = re.match(r"(/mnt/[a-z]/Users/[^/]+)", str(project))
+    return Path(m[1], ".claude") if m else None
+
+
+def rewrite_line(line):
+    """Rewrite the top-level cwd of one JSONL line, leaving all other bytes as they were."""
+    try:
+        obj = json.loads(line)
+    except ValueError:
+        return line, False
+    if not isinstance(obj, dict) or not isinstance(obj.get("cwd"), str):
+        return line, False
+    new = to_wsl(obj["cwd"])
+    if not new:
+        return line, False
+    old_raw = '"cwd":' + json.dumps(obj["cwd"], ensure_ascii=False)
+    new_raw = '"cwd":' + json.dumps(new, ensure_ascii=False)
+    out = line.replace(old_raw, new_raw, 1)
+    try:                                  # check only the top-level cwd changed
+        chk = json.loads(out)
+        if chk.get("cwd") == new and {**chk, "cwd": None} == {**obj, "cwd": None}:
+            return out, True
+    except ValueError:
+        pass
+    nl = "\n" if line.endswith("\n") else ""
+    obj["cwd"] = new
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + nl, True
+
+
+def first_prompt(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            if o.get("type") == "user" and not o.get("isMeta"):
+                c = o.get("message", {}).get("content")
+                texts = [c] if isinstance(c, str) else \
+                    [x.get("text", "") for x in c or [] if isinstance(x, dict)]
+                for t in texts:
+                    if t.strip() and not t.lstrip().startswith("<"):   # skip IDE/system tags
+                        return " ".join(t.split())[:70]
+    return ""
+
+
+def copy_session(src, dst):
+    n = 0
+    tmp = dst.with_name(dst.name + ".tmp")
+    with open(src, encoding="utf-8", newline="") as fi, open(tmp, "w", encoding="utf-8",
+                                                             newline="") as fo:
+        for line in fi:
+            out, changed = rewrite_line(line)
+            n += changed
+            fo.write(out)
+    shutil.copystat(src, tmp)
+    os.chmod(tmp, 0o600)                  # private, like Claude's own session files
+    os.replace(tmp, dst)
+    return n
+
+
+def copy_memory(win_mem, wsl_mem):
+    if not win_mem.is_dir():
+        return
+    for f in sorted(win_mem.glob("*.md")):
+        d = wsl_mem / f.name
+        if not d.exists():
+            print(f"  memory  copied           {f.name}")
+            if not DRY:
+                wsl_mem.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, d)
+        elif f.name == "MEMORY.md":
+            have = set(d.read_text(encoding="utf-8").splitlines())
+            add = [ln for ln in f.read_text(encoding="utf-8").splitlines()
+                   if ln.strip() and ln not in have]
+            if add:
+                print(f"  memory  +{len(add)} index line(s) MEMORY.md")
+                if not DRY:
+                    text = d.read_text(encoding="utf-8")
+                    d.write_text(text + ("" if text.endswith("\n") else "\n")
+                                 + "\n".join(add) + "\n", encoding="utf-8")
+
+
+def main():
+    global DRY
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 epilog="\n".join(__doc__.split("\n")[2:]))
+    ap.add_argument("project", nargs="?", default=".")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--win-claude", help="Windows Claude data folder (default: %%USERPROFILE%%\\.claude)")
+    ap.add_argument("--wsl-claude", default=str(Path.home() / ".claude"),
+                    help="WSL Claude data folder (default: ~/.claude)")
+    a = ap.parse_args()
+    DRY = a.dry_run
+
+    project = Path(a.project).resolve()
+    m = re.fullmatch(r"/mnt/([a-z])/(.*)", str(project))
+    if not m:
+        sys.exit(f"✗ {project} is not on a Windows drive (/mnt/<drive>/...); nothing to copy")
+    win_path = f"{m[1]}:\\" + m[2].replace("/", "\\")
+
+    win_claude = Path(a.win_claude) if a.win_claude else windows_claude_dir(project)
+    if not win_claude or not (win_claude / "projects").is_dir():
+        sys.exit("✗ can't find the Windows Claude folder; pass --win-claude /mnt/c/Users/<you>/.claude")
+    want = encode(win_path).lower()
+    matches = [d for d in (win_claude / "projects").iterdir() if d.is_dir() and d.name.lower() == want]
+    wsl_dir = Path(a.wsl_claude) / "projects" / encode(str(project))
+
+    print(f"{'[dry run] ' if DRY else ''}{win_path}  ->  {wsl_dir}")
+    if not matches:
+        print(f"  no Windows sessions for this folder (looked for {win_claude / 'projects' / encode(win_path)})")
+        return
+    copied = 0
+    for win_dir in matches:
+        for src in sorted(win_dir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime):
+            dst = wsl_dir / src.name
+            label = f"{src.stem[:8]}  {first_prompt(src)!r}"
+            if dst.exists():
+                print(f"  session already present  {label}")
+                continue
+            if DRY:
+                print(f"  session would copy       {label}")
+                continue
+            wsl_dir.mkdir(parents=True, exist_ok=True)
+            n = copy_session(src, dst)
+            side = win_dir / src.stem
+            if side.is_dir() and not (wsl_dir / src.stem).exists():
+                shutil.copytree(side, wsl_dir / src.stem)
+            print(f"  session copied           {label}  ({n} cwd lines rewritten)")
+            copied += 1
+        copy_memory(win_dir / "memory", wsl_dir / "memory")
+    if copied:
+        print("\nOpen this folder through WSL in VS Code and use /resume to continue these sessions.")
+
+
+if __name__ == "__main__":
+    main()

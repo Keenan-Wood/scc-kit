@@ -1,0 +1,21 @@
+# Units of jobs/pool_test.sh (a test of the worker pool, $SCC_KIT/scc_pool.py). Each line: <where> <kind> <command>
+#
+# A checkpointing unit: counts to 30 in 10-s steps (5 min), saving the count after each step,
+# and saves and exits 3 when the next step would pass SCC_DEADLINE. With the job's 3-min
+# DEADLINE it stops part-way on the first submit ("1 stopped · resubmit"); resubmitting
+# continues from the saved count and finishes it.
+any ckpt mkdir -p results/pool_test; f=results/pool_test/ckpt; n=$(cat $f 2>/dev/null || echo 0); echo "resuming at step $n"; while (( n < 30 )); do if (( $(date +%s) + 15 > SCC_DEADLINE )); then echo "saved at step $n; stopping before the deadline"; exit 3; fi; sleep 10; n=$((n + 1)); echo $n > $f.tmp && mv $f.tmp $f; done; echo "counted to $n on $HOSTNAME" > results/pool_test/ckpt_done.txt
+#
+# Twelve short units, 20 s each: whichever worker is free takes the next one.
+any short echo unit 01 on $HOSTNAME > results/pool_test/unit_01.txt; sleep 20
+any short echo unit 02 on $HOSTNAME > results/pool_test/unit_02.txt; sleep 20
+any short echo unit 03 on $HOSTNAME > results/pool_test/unit_03.txt; sleep 20
+any short echo unit 04 on $HOSTNAME > results/pool_test/unit_04.txt; sleep 20
+any short echo unit 05 on $HOSTNAME > results/pool_test/unit_05.txt; sleep 20
+any short echo unit 06 on $HOSTNAME > results/pool_test/unit_06.txt; sleep 20
+any short echo unit 07 on $HOSTNAME > results/pool_test/unit_07.txt; sleep 20
+any short echo unit 08 on $HOSTNAME > results/pool_test/unit_08.txt; sleep 20
+any short echo unit 09 on $HOSTNAME > results/pool_test/unit_09.txt; sleep 20
+any short echo unit 10 on $HOSTNAME > results/pool_test/unit_10.txt; sleep 20
+any short echo unit 11 on $HOSTNAME > results/pool_test/unit_11.txt; sleep 20
+any short echo unit 12 on $HOSTNAME > results/pool_test/unit_12.txt; sleep 20

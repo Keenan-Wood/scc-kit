@@ -1,0 +1,300 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "SCC: submit this job script",
+      "type": "shell",
+      "command": "bash tools/scc-task submit-check -- bash tools/scc-submit --precheck '${relativeFile}'",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "clear": true,
+        "close": true
+      },
+      "problemMatcher": [],
+      "windows": {
+        "command": "wsl.exe -e bash tools/scc-task submit-check -- bash tools/scc-submit --precheck '${relativeFile}'",
+        "options": {
+          "cwd": "${workspaceFolder}",
+          "shell": {
+            "executable": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-Command"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "label": "SCC: submit (confirmed)",
+      "type": "shell",
+      "command": "bash tools/scc-task submit -- bash tools/scc-submit ${input:sccSubmitTarget}",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true,
+        "close": true,
+        "focus": true
+      },
+      "problemMatcher": [],
+      "windows": {
+        "command": "Start-Process wsl.exe -WindowStyle Hidden -WorkingDirectory '${workspaceFolder}' -ArgumentList '-e','bash','tools/scc-submit','--keepalive'; wsl.exe -e bash tools/scc-task submit -- bash tools/scc-submit ${input:sccSubmitTarget}",
+        "options": {
+          "cwd": "${workspaceFolder}",
+          "shell": {
+            "executable": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-Command"
+            ]
+          }
+        }
+      },
+      "hide": true
+    },
+    {
+      "label": "SCC: open session (password + Duo)",
+      "type": "shell",
+      "command": "bash tools/scc-task session -- bash tools/scc-submit --session",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true,
+        "close": true,
+        "focus": true
+      },
+      "problemMatcher": [],
+      "windows": {
+        "command": "Start-Process wsl.exe -WindowStyle Hidden -WorkingDirectory '${workspaceFolder}' -ArgumentList '-e','bash','tools/scc-submit','--keepalive'; wsl.exe -e bash tools/scc-task session -- bash tools/scc-submit --session",
+        "options": {
+          "cwd": "${workspaceFolder}",
+          "shell": {
+            "executable": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-Command"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "label": "SCC: my queue",
+      "type": "shell",
+      "command": "bash tools/scc-task queue -- bash tools/scc-submit --queue",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "clear": true,
+        "close": true
+      },
+      "problemMatcher": [],
+      "windows": {
+        "command": "Start-Process wsl.exe -WindowStyle Hidden -WorkingDirectory '${workspaceFolder}' -ArgumentList '-e','bash','tools/scc-submit','--keepalive'; wsl.exe -e bash tools/scc-task queue -- bash tools/scc-submit --queue",
+        "options": {
+          "cwd": "${workspaceFolder}",
+          "shell": {
+            "executable": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-Command"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "label": "SCC: cancel job",
+      "type": "shell",
+      "command": "bash tools/scc-task cancel -- bash tools/scc-submit --cancel ${input:sccCancelJob}",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "clear": true,
+        "close": true,
+        "focus": true
+      },
+      "problemMatcher": [],
+      "windows": {
+        "command": "Start-Process wsl.exe -WindowStyle Hidden -WorkingDirectory '${workspaceFolder}' -ArgumentList '-e','bash','tools/scc-submit','--keepalive'; wsl.exe -e bash tools/scc-task cancel -- bash tools/scc-submit --cancel ${input:sccCancelJob}",
+        "options": {
+          "cwd": "${workspaceFolder}",
+          "shell": {
+            "executable": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-Command"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "label": "SCC: fetch results",
+      "type": "shell",
+      "command": "bash tools/scc-task fetch -- bash tools/scc-submit --fetch",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "clear": true,
+        "close": true
+      },
+      "problemMatcher": [],
+      "windows": {
+        "command": "Start-Process wsl.exe -WindowStyle Hidden -WorkingDirectory '${workspaceFolder}' -ArgumentList '-e','bash','tools/scc-submit','--keepalive'; wsl.exe -e bash tools/scc-task fetch -- bash tools/scc-submit --fetch",
+        "options": {
+          "cwd": "${workspaceFolder}",
+          "shell": {
+            "executable": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-Command"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "label": "SCC: job status",
+      "type": "shell",
+      "command": "bash tools/scc-task --pause --nolog status -- python3 tools/scc_jobs.py status",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "clear": true,
+        "close": true
+      },
+      "problemMatcher": [],
+      "windows": {
+        "command": "python tools/scc_jobs.py status; Read-Host 'Press Enter to close' | Out-Null",
+        "options": {
+          "cwd": "${workspaceFolder}",
+          "shell": {
+            "executable": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-Command"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "label": "SCC: dashboard",
+      "type": "shell",
+      "command": "python3 tools/scc_jobs.py dashboard --open",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "silent",
+        "panel": "shared",
+        "clear": true,
+        "close": true
+      },
+      "problemMatcher": [],
+      "windows": {
+        "command": "python tools/scc_jobs.py dashboard --open",
+        "options": {
+          "cwd": "${workspaceFolder}",
+          "shell": {
+            "executable": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-Command"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "label": "SCC: watch jobs",
+      "type": "shell",
+      "command": "bash tools/scc-task --nolog watch -- python3 tools/scc_jobs.py watch",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true,
+        "close": true
+      },
+      "problemMatcher": [],
+      "windows": {
+        "command": "Start-Process wsl.exe -WindowStyle Hidden -WorkingDirectory '${workspaceFolder}' -ArgumentList '-e','bash','tools/scc-submit','--keepalive'; wsl.exe -e bash tools/scc-task --nolog watch -- python3 tools/scc_jobs.py watch",
+        "options": {
+          "cwd": "${workspaceFolder}",
+          "shell": {
+            "executable": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-Command"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "label": "SCC: start watcher",
+      "type": "shell",
+      "command": "python3 tools/scc_jobs.py start",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "never",
+        "panel": "shared",
+        "close": true
+      },
+      "problemMatcher": [],
+      "windows": {
+        "command": "Start-Process wsl.exe -WindowStyle Hidden -WorkingDirectory '${workspaceFolder}' -ArgumentList '-e','bash','tools/scc-submit','--keepalive'; wsl.exe -e python3 tools/scc_jobs.py start",
+        "options": {
+          "cwd": "${workspaceFolder}",
+          "shell": {
+            "executable": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-Command"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "inputs": [
+    {
+      "id": "sccSubmitTarget",
+      "type": "command",
+      "command": "scc.submitTarget"
+    },
+    {
+      "id": "sccCancelJob",
+      "type": "command",
+      "command": "scc.cancelTarget"
+    }
+  ]
+}

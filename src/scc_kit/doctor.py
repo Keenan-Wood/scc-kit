@@ -1,0 +1,104 @@
+"""`scc doctor`: check this machine's and this project's setup (local, read-only)."""
+from __future__ import annotations
+
+import shutil
+import sys
+
+from . import INSTALL_SOURCE, __version__, config
+
+
+def run() -> int:
+    bad = 0
+
+    def ok(msg: str) -> None:
+        print(f"  ✓ {msg}")
+
+    def fail(msg: str, fix: str = "") -> None:
+        nonlocal bad
+        bad += 1
+        print(f"  ✗ {msg}" + (f"\n      {fix}" if fix else ""))
+
+    def warn(msg: str, fix: str = "") -> None:
+        print(f"  ! {msg}" + (f"\n      {fix}" if fix else ""))
+
+    print(f"scc-kit {__version__} (Python {sys.version.split()[0]}, {sys.executable})")
+    print("this machine")
+    from .vsix import in_wsl
+    import os
+    if os.name == "nt":
+        fail("running on Windows: the kit runs inside WSL", "open a WSL terminal and run scc there")
+    elif in_wsl():
+        ok("inside WSL")
+    for tool, pkg in (("ssh", "openssh-client"), ("rsync", "rsync"), ("bash", "bash"), ("flock", "util-linux")):
+        if shutil.which(tool):
+            ok(f"{tool} found")
+        else:
+            fail(f"{tool} not found", f"sudo apt install {pkg}")
+    if not shutil.which("uv"):
+        warn("uv not found on PATH (needed to upgrade the kit: uv tool upgrade scc-kit)",
+             f"curl -LsSf https://astral.sh/uv/install.sh | sh   (installed from {INSTALL_SOURCE})")
+
+    root = config.find_root()
+    cfg = config.load(root)
+    print("settings")
+    if cfg.user_path.is_file():
+        ok(f"your defaults: {cfg.user_path}")
+    else:
+        fail(f"no defaults file yet ({cfg.user_path})", "run scc init in a project (it asks for host and project)")
+    if not cfg["project"]:
+        fail("project (your lab's SCC project) isn't set", "scc config set --user project YOUR_LAB")
+    for e in cfg.errors:
+        fail(e, "scc config set KEY VALUE, or scc config edit [--user]")
+
+    from .init import ssh_hosts
+    print("ssh")
+    hosts = ssh_hosts()
+    h = hosts.get(cfg["host"])
+    if h is None:
+        fail(f"no 'Host {cfg['host']}' block in ~/.ssh/config", "see the README, Install, step 2")
+    else:
+        ok(f"Host {cfg['host']} -> {h.get('user', '?')}@{h.get('hostname', '?')}")
+        missing = [k for k in ("controlmaster", "controlpath", "controlpersist") if k not in h]
+        if missing:
+            fail(f"Host {cfg['host']} lacks {', '.join(missing)}: every command would ask for Duo again",
+                 "add ControlMaster auto, ControlPath ~/.ssh/cm-%r@%h-%p, ControlPersist 10h")
+        keep = [k for k in ("serveraliveinterval", "serveralivecountmax", "connecttimeout") if k not in h]
+        if keep:
+            warn(f"Host {cfg['host']} lacks {', '.join(keep)} (a dropped connection can hang ~15 min)",
+                 "add ServerAliveInterval 60, ServerAliveCountMax 3, ConnectTimeout 20")
+
+    print("this project")
+    if root is None:
+        warn("no SCC project in this folder or above", "scc init")
+    else:
+        ok(f"root {root}")
+        if config.is_legacy(root):
+            fail("old kit layout (tools/scc.conf)", "scc init migrates it")
+        if not cfg.project_path or not cfg.project_path.is_file():
+            fail("no project settings", "scc init")
+        elif not cfg["remote_dir"]:
+            fail("remote_dir isn't set", "scc config set remote_dir /projectnb/LAB/YOU/PROJECT")
+        else:
+            ok(f"remote_dir {cfg['remote_dir']}")
+        from .cli import _ver, stamp_of
+        stamp = stamp_of(root)
+        if stamp is None:
+            fail(".claude/scc.md missing", "scc init")
+        elif _ver(stamp) < _ver(__version__):
+            warn(f"project files from scc-kit {stamp}", "scc init updates them")
+        else:
+            ok("project files current")
+
+    print("VS Code")
+    from .vsix import status
+    state, ver = status()
+    if state == "ok":
+        ok(f"extension SCC Jobs {ver}")
+    elif state == "no-code":
+        warn("VS Code's `code` command not found here; can't check the extension")
+    elif state == "outdated":
+        warn(f"extension {ver} is older than the kit ({__version__})", "scc extension install")
+    else:
+        warn("extension SCC Jobs not installed", "scc extension install")
+    print("all good" if not bad else f"{bad} problem(s)")
+    return 1 if bad else 0

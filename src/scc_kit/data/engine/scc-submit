@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# scc-submit — check a job script, show what it will request, ask, then copy the project
+# to the SCC and qsub it. Run through the `scc` command (scc submit / session / queue /
+# fetch / cancel / keepalive), which passes the configuration in the environment
+# (SCC_ROOT, SCC_ENGINE, SCC_PY, SCC_HOST, PROJECT, REMOTE_DIR, MAX_HRT, ...). Meant to be
+# run by you, not by Claude Code.
+#
+#   scc-submit [--check] jobs/sweep.sh    # --check: = scc preview (local, read-only)
+#   scc-submit --precheck jobs/sweep.sh   # step 1 of submitting in VS Code: check, save key points
+#   scc-submit --yes jobs/sweep.sh        # step 2: submit without asking (confirmed in VS Code)
+#   scc-submit --queue                    # qstat; update .scc/jobs.json, fetch finished jobs
+#   scc-submit --fetch                    # copy FETCH_DIRS back
+#   scc-submit --cancel JOB_ID [--yes]    # qdel a tracked job of this project, then fetch
+#   scc-submit --session                  # open the SSH session (password + Duo); with
+#                                         # active jobs also refresh them and start the watcher
+#   scc-submit --keepalive                # hold WSL open (VS Code starts it for Windows windows)
+set -euo pipefail
+: "${SCC_ROOT:?run this through the scc command}" "${SCC_ENGINE:?}" "${SCC_PY:?}"
+cd "$SCC_ROOT"
+# shellcheck source=/dev/null
+source "$SCC_ENGINE/scc-lib.sh"       # checks, upload rules, preview (local only)
+JOBS=("$SCC_PY" -m scc_kit.jobs)      # the local job record (scc_kit/jobs.py)
+
+fetch() { # copy FETCH_DIRS back; fails if any rsync fails
+  local rc=0
+  for d in $FETCH_DIRS; do
+    mkdir -p "$d"
+    rsync -az "$SCC_HOST:$REMOTE_DIR/$d/" "$d/" || { warn "nothing fetched from $d/"; rc=1; }
+  done
+  return $rc
+}
+
+keepalive() { # keep WSL running while the SSH session or the polling loop needs it
+  # With the folder opened in Windows, nothing else keeps Ubuntu running: WSL stops it
+  # soon after the last wsl.exe exits, killing the ControlMaster and the watcher. The
+  # Windows tasks start this in a hidden wsl.exe; it lasts at least SCC_KEEPALIVE_MIN s
+  # (time for password + Duo + submit), then as long as the SSH master runs or the
+  # watcher holds .scc/watch.lock. One per project (flock); extra starts exit at once.
+  mkdir -p .scc
+  exec 8>.scc/keepalive.lock
+  flock -n 8 || exit 0
+  local until=$(( $(date +%s) + ${SCC_KEEPALIVE_MIN:-900} )) tick=${SCC_KEEPALIVE_TICK:-60}
+  echo "[$(date '+%F %T')] keepalive started (pid $$)" >> .scc/keepalive.log
+  while (( $(date +%s) < until )) || ssh -O check "$SCC_HOST" 2>/dev/null \
+        || ! flock -n .scc/watch.lock true; do
+    sleep "$tick"
+  done
+  echo "[$(date '+%F %T')] keepalive exiting: no SSH session or watcher left" >> .scc/keepalive.log
+}
+
+queue_check() { # qstat; update the job record; record qacct and fetch for jobs that left
+  # Does not change the polling loop's schedule.
+  local out finished acct
+  out=$(ssh "${SSH_OPTS[@]}" "$SCC_HOST" 'qstat -u $USER') || die "qstat failed; job record not updated"
+  [[ -n $out ]] && echo "$out" || echo "(no jobs in the queue)"
+  finished=$(printf '%s\n' "$out" | "${JOBS[@]}" update)
+  if [[ -n $finished ]]; then
+    echo "finished: $finished, recording task results (qacct) and fetching"
+    # one ssh call for all finished jobs; ids are digits from scc_jobs.py update
+    if acct=$(ssh "${SSH_OPTS[@]}" "$SCC_HOST" "for j in $finished; do echo \"### \$j\"; qacct -j \$j 2>&1; done; true"); then
+      printf '%s\n' "$acct" | "${JOBS[@]}" acct || warn "couldn't record qacct output"
+    else
+      warn "qacct failed; per-task results not recorded"
+    fi
+    fetch && "${JOBS[@]}" mark-fetched --ids $finished
+  fi
+}
+
+cancel() { # qdel one tracked, active job of this project; then record and fetch it
+  local id=${1:-} yes=${2:-} info ok i
+  [[ $id =~ ^[0-9]+$ ]] || die "usage: scc cancel JOB_ID [--yes]"
+  info=$("${JOBS[@]}" cancel --id "$id" --check) || exit 1
+  echo " cancel: $info"
+  if [[ $yes != --yes ]]; then
+    read -rp "Delete it with qdel? Running tasks are stopped. [y/N] " ok < /dev/tty
+    [[ $ok == [yY] ]] || die "not cancelled"
+  fi
+  scc_session_ok
+  ssh "${SSH_OPTS[@]}" "$SCC_HOST" "qdel $id" || die "qdel failed; job $id not cancelled"
+  "${JOBS[@]}" cancel --id "$id"
+  for i in 1 2 3 4 5 6; do            # killed tasks pass through state dr; wait up to 60 s
+    ssh "${SSH_OPTS[@]}" "$SCC_HOST" 'qstat -u $USER' | awk -v id="$id" '$1 == id { f = 1 } END { exit !f }' \
+      || break
+    (( i < 6 )) || { echo " job $id is still leaving the queue; the watcher will record and fetch it"; return 0; }
+    sleep 10
+  done
+  queue_check
+}
+
+case "${1:-}" in
+  --keepalive)
+    keepalive; exit;;
+  --session)
+    scc_session_ok
+    if ssh -O check "$SCC_HOST" 2>/dev/null; then echo "SCC session already open"
+    else
+      ssh "${SSH_OPTS[@]}" -fN "$SCC_HOST" || die "couldn't open the SCC session"
+      echo "SCC session open"
+    fi
+    # Catch up at once (e.g. after sleep): refresh the record, fetch what finished, and
+    # make sure the watcher runs again for the jobs still active.
+    if "${JOBS[@]}" active >/dev/null; then
+      queue_check
+      if "${JOBS[@]}" active >/dev/null; then "${JOBS[@]}" start; fi
+    fi
+    exit;;
+  --queue)
+    # Also updates the local job record (.scc/jobs.json) and fetches if a tracked job has
+    # left the queue. Does not change the polling loop's schedule.
+    scc_session_ok; queue_check; exit;;
+  --cancel)
+    shift; cancel "${1:-}" "${2:-}"; exit;;
+  --fetch)
+    scc_session_ok; fetch; exit;;
+  --check)
+    shift; exec bash "$SCC_ENGINE/scc-preview" "${1:-}";;
+  --precheck)
+    # Step 1 of submitting from VS Code: the full local check. On success its key points
+    # go to .scc/submit-check.json, which the extension shows in its confirmation picker;
+    # on Submit it runs step 2 (--yes).
+    shift; mkdir -p .scc; rm -f .scc/submit-check.json
+    tmp=$(mktemp)
+    set +e; bash "$SCC_ENGINE/scc-preview" "${1:-}" 2>&1 | tee "$tmp"; rc=${PIPESTATUS[0]}; set -e
+    if (( rc == 0 )); then
+      "$SCC_PY" - "${1:-}" "$tmp" .scc/submit-check.json <<'PY'
+import json, sys, time
+script, out, dst = sys.argv[1:4]
+keep = (" SUMMARY", " project", " array", " single job", " GPUs", " expected", " upload set",
+        " + SCC-INCLUDE", " python env", " pool")
+points, warnings = [], []
+for line in open(out, encoding="utf-8", errors="replace"):
+    line = line.rstrip("\n")
+    if line.startswith("! "):
+        warnings.append(line[2:])
+    elif line.startswith(keep):
+        points.append(line.strip())
+with open(dst, "w", encoding="utf-8") as f:
+    json.dump({"script": script.replace(chr(92), "/"), "at": time.time(),
+               "points": points, "warnings": warnings}, f, ensure_ascii=False)
+PY
+      echo "→ confirm in the picker at the top of VS Code (or in a terminal: scc submit '${1:-}')"
+    fi
+    rm -f "$tmp"; exit "$rc";;
+esac
+
+yes=0
+if [[ ${1:-} == --yes ]]; then yes=1; shift; fi   # confirmed already (VS Code picker)
+prepare_job "${1:-}"                # dies on errors; shows the upload set
+
+scc_session_ok                      # a dead session would hang the next ssh ~15 min
+echo " current jobs: $(ssh "${SSH_OPTS[@]}" "$SCC_HOST" 'qstat -u $USER | tail -n +3 | wc -l')"
+if (( ! yes )); then
+  read -rp "Copy project to $SCC_HOST:$REMOTE_DIR and submit? [y/N] " ok < /dev/tty
+  [[ $ok == [yY] ]] || die "cancelled"
+fi
+
+# The kit's own files for jobs (scc_pool.py, scc_run.py) and the login node (scc-env) go to
+# REMOTE_DIR/.scc-kit/<version>/, apart from the project; jobs find them through $SCC_KIT.
+kitdir=$REMOTE_DIR/.scc-kit/$SCC_KIT_VERSION
+ssh "${SSH_OPTS[@]}" "$SCC_HOST" "mkdir -p $(printf %q "$REMOTE_DIR") $(printf %q "$kitdir")"
+rsync -az "${EXCLUDES[@]}" ./ "$SCC_HOST:$REMOTE_DIR/"
+for p in "${INCLUDES[@]}"; do      # ignored paths this job needs (# SCC-INCLUDE:)
+  rsync -azR "${BASE_EXCLUDES[@]}" "$p" "$SCC_HOST:$REMOTE_DIR/"
+done
+rsync -a "$SCC_KIT_STAGE/" "$SCC_HOST:$kitdir/"
+qsub_vars="SCC_KIT=$kitdir,SCC_RESUME_EXIT=$RESUME_EXIT,SCC_MAX_HRT=$MAX_HRT"
+if [[ -n $ENV_KEY ]]; then              # build (new lockfile) or reuse the env, on the login node
+  envpath=$(ssh "${SSH_OPTS[@]}" "$SCC_HOST" "cd $(printf %q "$REMOTE_DIR") && PY_ENV=$(printf %q "$PY_ENV") ENV_PRUNE_DAYS=$(printf %q "$ENV_PRUNE_DAYS") bash -l $(printf %q "$kitdir/scc-env")" | tail -n 1) \
+    || die "python env setup failed; job not submitted"
+  [[ $envpath == /* ]] || die "python env setup gave no path; job not submitted"
+  qsub_vars+=",SCC_ENV=$envpath"
+fi
+[[ $qsub_vars != *[[:space:]\'\"]* ]] || die "REMOTE_DIR must not contain spaces or quotes"
+qsub_env="-v $qsub_vars"
+out=$(ssh "${SSH_OPTS[@]}" "$SCC_HOST" "cd $(printf %q "$REMOTE_DIR") && mkdir -p logs && qsub $qsub_env $(printf %q "$script")")
+echo "$out"
+mkdir -p .scc
+ver=$(git rev-parse --short HEAD 2>/dev/null || echo nogit)
+echo "$(date '+%F %T')  $script  $ver  $out" >> .scc/submissions.log
+
+# Track the job locally and make sure the polling loop is running
+if [[ $out =~ Your\ job(-array)?\ ([0-9]+)[^\ ]*\ \(\"([^\"]*)\"\) ]]; then
+  "${JOBS[@]}" register --id "${BASH_REMATCH[2]}" --name "${BASH_REMATCH[3]}" \
+    --script "$script" --hrt "$hrt" --ntasks "$ntasks" --tc "${tc:-1}" \
+    --tasks "${t:-}" --slots "$slots" --gpus "${gpus:-0}" \
+    && "${JOBS[@]}" start \
+    || warn "job submitted, but local tracking failed"
+else
+  warn "couldn't read the job ID from qsub output; not tracking this job"
+fi

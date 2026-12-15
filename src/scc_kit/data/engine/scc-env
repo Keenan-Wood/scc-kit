@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# scc-env — prepare the project's Python env on the SCC login node, once per lockfile.
+# Run by scc-submit (over ssh, in REMOTE_DIR, from REMOTE_DIR/.scc-kit/<version>/) between
+# upload and qsub; not by jobs. PY_ENV and ENV_PRUNE_DAYS come in the environment.
+#
+#   bash -l .scc-kit/<version>/scc-env      # prints the env's absolute path as the LAST stdout line
+#                              # (empty if the project has no uv.lock); progress -> stderr
+#
+# Envs live in .envs/<key>, key = sha256(uv.lock + .python-version), first 12 hex digits.
+# An unchanged lockfile reuses its env (a marker check); a changed one gets a new env
+# next to the old, so jobs still running or queued on the old env are never touched.
+# uv's cache and Python installs live in .envs/ too (same filesystem: hardlinks, fast).
+# Envs whose jobs last started more than ENV_PRUNE_DAYS ago are removed.
+set -euo pipefail
+ENV_PRUNE_DAYS_DEFAULT=14
+DAYS=${SCC_ENV_PRUNE_DAYS:-${ENV_PRUNE_DAYS:-$ENV_PRUNE_DAYS_DEFAULT}}
+
+say() { echo "$*" >&2; }
+
+if [[ ${PY_ENV:-auto} == none || ! -f uv.lock ]]; then
+  say " python env: none (no uv.lock, or PY_ENV=none)"
+  echo ""
+  exit 0
+fi
+
+root=$PWD/.envs
+key=$({ cat uv.lock; cat .python-version 2>/dev/null || true; } | sha256sum | cut -c1-12)
+env=$root/$key
+mkdir -p "$root"
+export UV_CACHE_DIR=$root/.uv-cache UV_PYTHON_INSTALL_DIR=$root/.uv-python
+export UV_PYTHON_PREFERENCE=only-managed UV_PROJECT_ENVIRONMENT=$env UV_NO_PROGRESS=1
+export PATH=$HOME/.local/bin:$PATH
+
+if ! command -v uv >/dev/null; then
+  say " installing uv for $USER (once): module load python3; pip install --user uv"
+  { module load python3 && python3 -m pip install --user -q uv; } >&2 || true
+  command -v uv >/dev/null || { say "✗ couldn't install uv; install it in ~/.local/bin and retry"; exit 1; }
+fi
+
+exec 9>"$root/.lock"
+flock 9                                   # one build at a time (two submits at once)
+
+if [[ -f $env/.complete ]]; then
+  say " python env $key: reused"
+else
+  rm -rf "$env"
+  say " python env $key: building from uv.lock (first submit with this lockfile) ..."
+  t0=$(date +%s)
+  if uv sync --frozen --no-dev >&2 && "$env/bin/python" -c 'import sys' >&2; then
+    touch "$env/.complete"
+    say " python env $key: built in $(( $(date +%s) - t0 )) s"
+  else
+    rm -rf "$env"
+    say "✗ python env build failed"
+    exit 1
+  fi
+fi
+
+# Prune: unfinished builds (we hold the lock, so none is in progress) and envs no job
+# has started in for DAYS days. Stamp: .last_used (touched by jobs), else .complete.
+for d in "$root"/*/; do
+  d=${d%/}
+  [[ $d == "$env" ]] && continue
+  stamp=$d/.last_used; [[ -f $stamp ]] || stamp=$d/.complete
+  if [[ ! -f $d/.complete ]]; then
+    rm -rf "$d" && say " python env ${d##*/}: removed (unfinished build)"
+  elif [[ -n $(find "$stamp" -maxdepth 0 -mmin +$(( DAYS * 1440 )) 2>/dev/null) ]]; then
+    rm -rf "$d" && say " python env ${d##*/}: removed (no job started in $DAYS days)"
+  fi
+done
+
+echo "$env"

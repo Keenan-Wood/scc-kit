@@ -1,0 +1,510 @@
+# scc-kit: BU SCC batch jobs from WSL and VS Code
+
+`scc-kit` gives you the `scc` command, and a VS Code extension (**SCC Jobs**) as its front end. With them you can:
+- make job scripts, from a Python function, a command, or a template;
+- check them against your lab's limits;
+- copy the project to the SCC and submit;
+- follow the jobs in VS Code's status bar;
+- get the results back.
+
+Each job is checked first, and nothing is uploaded or submitted until you confirm it. Claude Code can prepare jobs for you, but it can't submit them.
+
+- [Install (once per computer)](#install-once-per-computer)
+- [Set up a project](#set-up-a-project)
+- [Daily use](#daily-use)
+- [Making jobs](#making-jobs)
+- [Configuration](#configuration)
+- [Commands](#commands)
+- [Job types and rules](#job-types-and-rules), [GPU jobs](#gpu-jobs), [Worker pools and checkpoints](#worker-pools-and-checkpoints)
+- [Uploads](#uploads-and-sccignore), [Python environments](#python-environments)
+- [Following jobs](#following-jobs), [After sleep or a restart](#after-sleep-or-a-restart), [Cancelling](#cancelling-a-job)
+- [Claude Code](#claude-code), [Upgrading](#upgrading), [Migrating from scc-install](#migrating-from-scc-install), [Developing the kit](#developing-the-kit)
+
+## Install (once per computer)
+
+The kit runs inside **WSL** (Ubuntu on Windows). It needs `ssh`, `rsync` and a single SSH session that every command shares. Git Bash and Windows OpenSSH don't work, and neither does a Windows Python.
+
+1. **Tools, in a WSL terminal:**
+   ```bash
+   sudo apt install openssh-client rsync
+   curl -LsSf https://astral.sh/uv/install.sh | sh        # uv; open a new terminal afterwards
+   ```
+
+2. **SSH.** Add this to `~/.ssh/config` in WSL, replacing `YOUR_BU_LOGIN`:
+   ```
+   Host scc
+       HostName scc1.bu.edu
+       User YOUR_BU_LOGIN
+       PasswordAuthentication no
+       ControlMaster auto
+       ControlPath ~/.ssh/cm-%r@%h-%p
+       ControlPersist 10h
+       ServerAliveInterval 60
+       ServerAliveCountMax 3
+       ConnectTimeout 20
+   ```
+   - **What it does:** the first command of the day asks for your password and Duo. Everything after that reuses the open connection for up to 10 hours.
+   - **The last three lines:** without them, a connection that was silently dropped (by sleep, the network or a VPN change) hangs the next command for about 15 minutes.
+   - **Off campus:** connect to the BU VPN first.
+
+3. **The scc command and the extension.** Installed from GitHub:
+   ```bash
+   uv tool install git+https://github.com/Keenan-Wood/scc-kit
+   scc extension install          # the matching SCC Jobs extension, into Windows VS Code
+   scc doctor                     # checks the tools, the SSH block and the rest
+   ```
+   - `uv tool install` gives `scc` its own Python environment, and puts the command in `~/.local/bin`.
+   - Reload any open VS Code windows (**Developer: Reload Window**).
+   - VS Code also offers a **Get started with SCC Jobs** walkthrough that covers these steps.
+
+**Opening projects.** Either way works:
+- **Through WSL** (**WSL: Reopen Folder in WSL**). This is recommended.
+- **In Windows.** The extension then runs `scc` through `wsl.exe`. It also starts a small keepalive, so WSL doesn't stop, and take the SSH session and the watcher with it, when no WSL window is open.
+- In either case, keep the project on a Windows drive (e.g. under Dropbox) or in WSL as you prefer.
+
+## Set up a project
+
+In the project folder (WSL terminal), or with **SCC: Set Up Project** in VS Code:
+```bash
+scc init
+```
+
+**What it asks:**
+- **The first time on a computer:** the SSH Host alias (`scc`) and your lab's SCC project (`yourproject`). These become your defaults for every project.
+- **For this project:** the folder on the SCC (`remote_dir`, e.g. `/projectnb/yourproject/you/project`) and a default job name.
+
+**What it writes:**
+
+| File | What it's for |
+|---|---|
+| `scc.toml`, or `[tool.scc]` in `pyproject.toml` if there is one | this project's settings |
+| `~/.config/scc/config.toml` | your defaults (first run only) |
+| `.sccignore` | paths never uploaded (if missing) |
+| `.claude/scc.md` + one line in `CLAUDE.md` | the kit's rules for Claude Code |
+| `.claude/settings.json` | Claude Code may preview and generate jobs, but never submit them |
+| `.gitignore` | `.scc/` (git projects only) |
+
+Running `scc init` again is safe. It changes nothing that is already current, and after an upgrade it refreshes the kit's files. No kit code is copied into the project.
+
+## Daily use
+
+1. **Make a job.**
+   - **New Job wizard:** **SCC: New Job…** in VS Code, or `scc new` in a terminal.
+   - **A spec:** write `jobs/NAME.py` and run `scc new jobs/NAME.py`.
+   - Claude Code can do either. See [Making jobs](#making-jobs).
+2. **Look at it.** Open `jobs/NAME.sh` (generated) or the spec. `scc preview jobs/NAME.sh` runs the full check locally and shows what would be uploaded.
+3. **Submit.** With the script or spec open, press **Ctrl+Alt+S**, or click the cloud button in the editor title.
+   - **Check:** runs in a terminal. If anything fails, the terminal stays open and nothing is submitted.
+   - **Picker:** at the top of VS Code it shows the key points (project, h_rt, array size and cores, GPUs, expected time, upload size) and any warnings, with **Submit** and **Don't submit**.
+   - **Submit:** uploads the project with rsync and runs `qsub`. If the SSH session is closed, that terminal asks for your password and Duo.
+   - **From a terminal:** `scc submit jobs/NAME.sh` asks y/N after the check instead.
+4. **Follow it.** The status bar shows progress (e.g. `sweep 12/40 · ~18m`). Click it for the job list and logs; hover for details. **SCC: Open Dashboard** gives a page with every task.
+5. **Results** come back to `results/` and `logs/` by themselves when the job leaves the queue. **SCC: Fetch Results** (`scc fetch`) does it at any time.
+
+**Task terminals** close by themselves on success. A failed one stays open until you press Enter. Submit, session, queue, fetch and cancel are logged with their output in `.scc/tasks.log` (the last ~1 MB); passwords and Duo never pass through it.
+
+## Making jobs
+
+The kit's rules for job scripts are built in. You say what each run (a **call**) does and roughly how long it takes; `scc new` chooses:
+- the job type;
+- how many calls each array task runs;
+- the array size and `-tc`;
+- `h_rt` and `EXPECT`;
+- for pools, the budget and deadline.
+
+It writes `jobs/NAME.sh`, plus `jobs/NAME.tasks` (one call per line) or `jobs/NAME.units` (worker pools).
+
+### A spec: wrap a Python function
+`jobs/phi_sweep.py`:
+```python
+from scc_kit import Job
+
+job = Job("phi_sweep", minutes=12, cores=4,                   # minutes: typical time per call
+          summary="phi sweep: 3 phi x 10 seeds",
+          description="What it's for.\nWhat to look for in the results.")
+job.map("src/model.py:run_case",                              # a function in the project
+        phi=[0.1, 0.2, 0.3], seed=range(10),                  # every combination: 30 calls
+        out="results/sweep/phi{phi}_s{seed}.npz")             # {fields} filled from the other arguments
+```
+```bash
+scc new jobs/phi_sweep.py
+#  wrote jobs/phi_sweep.sh and jobs/phi_sweep.tasks
+#    type: array (30 calls of similar length)
+#    array: 10 tasks x 3 call(s) (~36 min each), 8 at once, 2 wave(s)
+#    30 calls; h_rt 1:10:00, EXPECT 1:12:00; 4 core(s)
+```
+- **Ways to add calls:**
+  - `job.map(target, **params)`: every combination (a grid);
+  - `job.zip(target, **params)`: lists side by side;
+  - `job.calls(target, [{...}, {...}])`: an explicit list;
+  - `job.command("python fit.py --seed {seed}", seed=range(20))`: shell commands;
+  - `job.run("python train.py")`: one command.
+  - A target is `path/to/file.py:function` or `package.module:function`, relative to the project root. `scc new` checks that the function exists and that the arguments match its parameters.
+- **Settings**, each optional (the rest come from your [configuration](#configuration), table `job`):
+  - `minutes`: the typical time per call;
+  - `max_minutes`: the longest a call may take, when times vary a lot;
+  - resources: `cores`, `gpus`, `gpu_c`, `gpu_memory`, `mem_per_core`;
+  - `kind`: `auto`, `array`, `pool` or `single`;
+  - `h_rt`: a fixed time limit;
+  - `includes`: ignored inputs the calls read;
+  - `modules`, `summary`, `description`.
+- **How `kind="auto"` chooses:**
+  - one call, or under an hour of work in all → a single job that runs the calls in turn;
+  - GPU work, or very uneven times → a [worker pool](#worker-pools-and-checkpoints);
+  - otherwise → an array.
+- **On the SCC** each call runs as `python3 "$SCC_KIT/scc_run.py" --job NAME --call N TARGET 'JSON'`. That's a small runner the kit uploads at submit. It imports your function using the job's own Python (the [SCC env](#python-environments)), so arguments must be JSON values.
+  - A function's **return value** is saved to `results/.runs/NAME/N.json`, so a small function doesn't have to write files.
+  - An exception fails the call (exit 1).
+  - `raise SystemExit(3)` after saving a checkpoint means "stopped, resubmit" ([Checkpoints](#checkpoints)).
+- **Changing a job:** edit the spec and run `scc new jobs/NAME.py` again. Generated scripts say so at the top. `scc new` never overwrites a script it didn't make (`--force` to do it anyway).
+
+### The wizard
+`scc new` with no arguments, or **SCC: New Job…**, asks:
+- what each call runs: a function (it then asks for each of the function's parameters), a command with `{placeholders}`, or one command;
+- the parameter values (`0.1,0.2,0.3`, or a range `0:10`);
+- roughly how many minutes a call takes;
+- cores and GPUs, a name, and a summary.
+
+It saves the answers as `jobs/NAME.py`, so the next change is an edit, and writes the job.
+
+### Flags, for one-liners
+```bash
+scc new sweep --call src/model.py:run_case --grid phi=0.1,0.2,0.3 --grid seed=0:10 --minutes 12 --cores 4
+scc new fits  --command "python scripts/fit.py --seed {seed}" --grid seed=0:20 --minutes 45
+scc new train --run "python scripts/train.py" --minutes 240 --gpus 1
+```
+These write the same spec as the wizard (`jobs/NAME.py`) and then the job. `--dry-run` shows the plan without writing anything.
+
+### Pilots: when you don't know how long a call takes
+1. `scc new jobs/NAME.py --pilot` writes `NAME_pilot`, a short single job that runs the first 3 calls, with a conservative `h_rt` of 3:00:00. The wizard does this when you answer *unknown*.
+2. Submit the pilot and let it finish.
+3. `scc new jobs/NAME.py --from-pilot` reads the measured times from its log, saves `minutes` (and `max_minutes` if the times varied a lot) into the spec, and writes the real job.
+
+### Templates and examples
+- `scc new NAME --template array|single|pool` gives a template to fill in by hand, with your project and the job name already filled in. Follow [the rules](#job-types-and-rules) yourself.
+- `scc new --example sum_test|gpu_test|fetch_test|pool_test` adds a small working job: a first test, a GPU access test, a fetch test, and a worker-pool test that shows "stopped · resubmit".
+
+## Configuration
+
+Each setting's value comes from the first of these that sets it:
+1. an `SCC_<KEY>` environment variable, e.g. `SCC_REMOTE_DIR`, `SCC_LIMITS_MAX_TC`;
+2. **this project:** `scc.toml`, or `[tool.scc]` in `pyproject.toml`;
+3. **your defaults:** `~/.config/scc/config.toml`;
+4. the built-in default.
+
+Any setting can go in either file. The "usual home" below is only where `scc init` puts it.
+
+- `scc config` lists every setting with its value and where it came from, down to the file and line.
+- `scc config set KEY VALUE` changes this project's file and keeps its comments; `--user` changes your defaults. Values are checked first.
+- `scc config edit [--user]` opens the file. The files list every setting, with a comment saying what it does.
+- `scc config path` prints where the files are.
+- In VS Code: **SCC: Open Settings** (this project, or your defaults) and **SCC: Show Settings**.
+- Every command checks the settings first and names the file and line of any problem.
+
+| Setting | Default | Usual home | What it does |
+|---|---|---|---|
+| `host` | `"scc"` | your defaults | SSH Host alias for the SCC in ~/.ssh/config |
+| `project` | `""` | your defaults | your lab's SCC project, used as `#$ -P` in every job |
+| `require_buyin` | `false` | your defaults | job scripts must request `-l buyin` |
+| `limits.max_hrt` | `"12:00:00"` | your defaults | longest h_rt allowed (H:MM:SS) |
+| `limits.max_tc` | `16` | your defaults | most array tasks running at once (-tc) |
+| `limits.max_cores` | `32` | your defaults | -tc × cores per task must not exceed this |
+| `limits.max_gpus` | `4` | your defaults | most GPUs at once: per job, and -tc × GPUs per task |
+| `limits.shared_gpus` | `2` | your defaults | GPUs per user at once in the shared GPU queues (SCC quota) |
+| `limits.max_cores_per_gpu` | `8` | your defaults | most cores per GPU |
+| `polling.queue_sec` | `60` | your defaults | poll every this many seconds while a job waits to start |
+| `polling.long_min` | `15` | your defaults | routine poll interval in minutes (0 = only near expected ends) |
+| `job.cores` | `1` | your defaults | cores per call for generated jobs, unless a job says otherwise |
+| `job.modules` | `["python3"]` | your defaults | modules generated jobs load |
+| `job.gpu_c` | `"6.0"` | your defaults | lowest GPU compute capability for generated GPU jobs |
+| `job.mem_per_core` | `""` | your defaults | memory per core for generated jobs, e.g. `"4G"` (empty: SCC default) |
+| `job.target_minutes` | `30` | your defaults | how long each array task of a generated job should run (10–60) |
+| `remote_dir` | `""` | project | where this project is mirrored on the SCC (under /projectnb/...) |
+| `job_name` | `""` | project | default job name (-N) for this project |
+| `fetch_dirs` | `["results", "logs"]` | project | folders copied back from the SCC |
+| `python_env` | `"auto"` | project | auto: build the SCC Python env from uv.lock at submit; none: never |
+| `env_prune_days` | `14` | project | remove SCC Python envs no job has used for this many days |
+| `upload_warn_mb` | `500` | project | warn when the upload set is larger than this |
+| `resume_exit` | `3` | project | exit status meaning "saved its work, resubmit to continue" (0 = off) |
+
+Raise `limits.max_hrt` only after checking your buy-in group's time limits. VS Code's own settings for the extension (**Settings → SCC Jobs**):
+- `scc.notifications`: `all`, `failures` or `off`;
+- `scc.autoStartWatcher`;
+- `scc.cliPath`: if `scc` isn't on WSL's login PATH;
+- `scc.installSource`.
+
+## Commands
+
+| Command | Does | VS Code |
+|---|---|---|
+| `scc init` | set up or upgrade this project | SCC: Set Up Project |
+| `scc config [set\|edit\|path]` | settings | SCC: Open / Show Settings |
+| `scc doctor` | check this computer's and this project's setup | SCC: Check Setup |
+| `scc extension install` | install or update the VS Code extension | |
+| `scc new …` | make a job (wizard, spec, flags, template, example) | SCC: New Job… |
+| `scc preview JOB` | check a job script and show the upload set (local) | |
+| `scc submit JOB` | check, confirm, upload, qsub (`JOB` may be a spec) | SCC: Submit Job Script (Ctrl+Alt+S) |
+| `scc session` | log in (password + Duo); also catches up after sleep | SCC: Open Session |
+| `scc queue` | check the queue now; record and fetch finished jobs | SCC: Refresh Queue (Ctrl+Alt+Q) |
+| `scc fetch` | copy `results/` and `logs/` back | SCC: Fetch Results |
+| `scc cancel ID` | qdel a job of this project | SCC: Cancel Job… |
+| `scc status` | the local job record (no SCC contact) | SCC: Job Status |
+| `scc dashboard [--open]` | write (and open) `.scc/dashboard.html` | SCC: Open Dashboard |
+| `scc watch [--start]` | the polling loop (`--start`: in the background) | SCC: Watch Jobs |
+| `scc pool status\|check --units FILE` | worker-pool progress and checks (local) | |
+
+The extension's commands also appear under **Tasks: Run Task → scc**, so no `.vscode/tasks.json` is needed.
+
+## Job types and rules
+
+These are what `scc new` applies and what the check enforces. Follow them when you write a script by hand.
+
+- **Array job:** many independent calls of similar length, packed so each task runs 10 to 60 minutes. The task count is ceil(calls / calls per task). `-tc` ≤ `limits.max_tc`, with `-tc` × cores ≤ `limits.max_cores`.
+- **Worker pool:** independent units of uneven or unknown length, GPU work, or work shared by CPU and GPU workers. See [below](#worker-pools-and-checkpoints).
+- **Single job:** one run that can't be split. Runs longer than 12 hours should [checkpoint](#checkpoints).
+- **Every job:**
+  - `-P <project>`, `-cwd`, an explicit `-l h_rt` within `limits.max_hrt`, and `-l buyin` if `require_buyin` is set;
+  - h_rt ≈ 1.5 × the expected time + 15 min;
+  - the `# SUMMARY:`, `# EST:`, `# EXPECT: H:MM:SS` and `# DESCRIPTION:` lines (the dashboard shows the description);
+  - a final newline and LF line endings.
+
+**What the check enforces:**
+- the project, buy-in and h_rt rules above (a missing `-cwd` is only a warning);
+- array limits;
+- GPU rules:
+  - whole GPUs within `limits.max_gpus`;
+  - a warning above `limits.shared_gpus` at once;
+  - at most `limits.max_cores_per_gpu` cores per GPU;
+  - well-formed `gpu_c`, `gpu_type` and `gpu_memory`;
+  - no `CUDA_VISIBLE_DEVICES` assignments;
+  - a warning without `gpu_c`;
+- the pool checks ([below](#what-the-check-step-adds-for-pools));
+- `.sccignore` without `!` lines or CRLF;
+- `# SCC-INCLUDE:` paths that exist and aren't inside `results/` or `logs/`.
+
+It can't check that array tasks run at least 10 minutes. That depends on your time estimate, which the `# EST:` line shows on the confirmation screen.
+
+## GPU jobs
+
+Request GPUs only when the code uses them, in whole GPUs: `-l gpus=N` (`gpus=` in a spec). BU's rules, from its [GPU computing](https://www.bu.edu/tech/support/research/software-and-programming/gpu-computing/) and [batch job](https://www.bu.edu/tech/support/research/system-usage/running-jobs/submitting-jobs/) pages:
+- `-l gpus=N` is required for a GPU node.
+- Prefer `-l gpu_c=X.Y` (a minimum compute capability) over `gpu_type`, so jobs can also run on newer GPUs. `gpu_type` takes no memory suffix (`A100`, not `A100-80G`). `-l gpu_memory=#G` sets the minimum memory per GPU.
+- The scheduler sets `CUDA_VISIBLE_DEVICES`; never change it. Code sees its GPUs as devices 0..N-1.
+- Shared GPU jobs run at most 48 h; the kit's 12 h limit is stricter.
+- On the SCC, `qgpus -v` lists GPU types, compute capabilities and availability.
+
+**2 GPUs per user at once.** The SCC's quota `shared_gpu_queue_limits` allows each user at most 2 GPUs at once in the shared GPU queues, whatever `-tc` says. More tasks start only when idle buy-in GPUs (the `*-pub` queues) are free.
+- **For example:** a 4-task array with 1 GPU per task usually runs 2 tasks, then the other 2. Plan `EXPECT` and budgets for that.
+- **Pools:** prefer [worker pools](#worker-pools-and-checkpoints) for GPU work, which `scc new` does. When CPUs can also do the work, a CPU pool on the same units file keeps it moving while the GPUs wait.
+- **More than 2 GPUs:** a job needing that runs only on idle buy-in nodes.
+- **Cores:** a separate rule caps each user at 16 cores in the a40/a100/h200/l40s/rp6k queues. 8 cores per GPU keeps 2 GPUs within it.
+- **Checking:** `qquota -u $USER` shows your usage while jobs run.
+
+**CUDA:** uv CUDA wheels (torch) bring their own runtime; `module load cuda` only for nvcc or toolkit libraries. **`scc new --example gpu_test`** checks GPU access:
+- `CUDA_VISIBLE_DEVICES`, `nvidia-smi`, a small CUDA program, and a sum of 1..100 on the GPU;
+- each step is written to `results/gpu_test.txt` as PASS or FAIL;
+- if the project has no GPU access, `qsub` refuses the job at submit time.
+
+## Worker pools and checkpoints
+
+An array divides the work evenly in advance. A **worker pool** shares it out as it runs: each array task is a worker that claims the next unfinished unit, runs it, and repeats while the next one fits in its time budget. The worker is `$SCC_KIT/scc_pool.py`, which the kit uploads at submit. Units are listed in `jobs/NAME.units`. `scc new` writes pools for GPU work and uneven times, and `scc new NAME --template pool` gives one to fill in.
+
+### How a pool works
+- **Units file:** one unit per line, `<where> <kind> <command>`, in priority order.
+  - `where` is `cpu`, `gpu` or `any`;
+  - `kind` labels the time estimate;
+  - commands run from the project root and write under `results/`.
+  - The first 120 characters of each command name its claim, so they must differ between units.
+- **Claims:**
+  - A worker claims a unit by creating a folder under `results/.pool/<units name>/`. `mkdir` is atomic on the SCC's shared filesystem, so exactly one worker gets each unit.
+  - **On success** the worker writes `done.json` there.
+  - **On failure** it releases the claim, and another worker retries the unit, up to `--attempts` times (2 by default).
+  - **A killed task** leaves its claim behind. Once that claim is older than `limits.max_hrt` + 30 min, the next worker to try the unit releases it.
+- **Resubmitting runs only what's missing.** Claims stay in `results/` on the SCC between submits. Fetching copies them back, so `scc pool status --units jobs/NAME.units` shows what is done, claimed, failed out and left. The check step shows the same counts.
+- **Budget:** a worker starts a unit only if its elapsed time plus the unit's estimate fits in `BUDGET`.
+  - The estimate is `EST` (`kind=MIN`) until the worker has timed a unit of that kind; then it is 1.2 × the longest that worker ran.
+  - `--est-floor` keeps `EST` as a lower bound, for heavy-tailed times.
+- **Sizing:**
+  - `-tc` = `-t`;
+  - h_rt ≈ `BUDGET` + the longest unit + 15 min;
+  - `DEADLINE` at least 10 minutes before h_rt;
+  - `EXPECT` ≈ the total unit time ÷ the workers at once, plus the longest unit.
+- **Logs:** `=== start <command>`, the output, `=== exit N after S s | <command>`, and `=== worker done: …` with the reason it stopped.
+
+### CPU and GPU on one queue
+Copy the pool script twice with the same `UNITS`: one with `DEVICE=cpu`, one with `DEVICE=gpu` and the GPU directives. Submit both.
+- **The units file:** `gpu` lines at the top (e.g. blocks of 8 cases fitted in one batch on the GPU), and `cpu` lines (single cases) listed from the last case down.
+- **How they meet:** the GPUs work up from the front and the CPUs down from the back, meeting wherever their speeds put them. You don't have to guess the split, and a long wait for GPUs just leaves more of the work to the CPUs.
+- **Shared cases:** when a GPU block and a CPU single name the same case, the command claims each case and skips those taken:
+```bash
+python3 "$SCC_KIT/scc_pool.py" claim results/sweep/claims case_17 || echo "case 17 taken"   # exit 0: yours
+python3 "$SCC_KIT/scc_pool.py" release results/sweep/claims case_17                         # if it didn't finish
+```
+- **Example:** a simulation-based calibration with 100 replications, run this way:
+  - `jobs/sbc_gpu.sh`: 4 GPU workers on blocks of 8, from replication 0 up;
+  - `jobs/sbc_cpu.sh`: 8 CPU workers of 4 cores on single replications, from 99 down;
+  - both on `jobs/sbc.units`, each replication claimed on its own.
+
+### Checkpoints
+Work that could run past h_rt, or that needs more than 12 hours in total, should save its progress and stop in time, so that a resubmit continues it.
+- **The deadline:** pools pass `SCC_DEADLINE` (epoch seconds) to every unit, with `SCC_DEVICE`, `SCC_POOL_SLOT` and `SCC_POOL_UNIT`.
+- **Exit 3 means "stopped, resubmit"** (`resume_exit`).
+  - The worker releases the unit without counting a failure, takes no more units, and exits 3 itself.
+  - Other workers of the same job leave the unit alone, since they're just as near their deadlines.
+  - The kit shows the task as **stopped** (amber `name 2 stopped · resubmit`), not failed.
+- **The pattern:** save atomically, resume if there is a saved state, and stop before a step that might not finish in time.
+  ```python
+  import os, pickle, time
+  ckpt = "results/run1/state.pkl"
+  state = pickle.load(open(ckpt, "rb")) if os.path.exists(ckpt) else init_state()
+  deadline = float(os.environ.get("SCC_DEADLINE", "inf"))
+  step_s = None
+  while not state.done:
+      if step_s and time.time() + 1.1 * step_s > deadline:
+          raise SystemExit(3)                       # saved: resubmit to continue
+      t0 = time.time()
+      state = advance(state)                        # one step: a segment of draws, epochs, ...
+      step_s = time.time() - t0
+      with open(ckpt + ".tmp", "wb") as f:
+          pickle.dump(state, f)
+      os.replace(ckpt + ".tmp", ckpt)               # atomic: a kill never leaves half a file
+  write_results(state)
+  ```
+- **Split, checkpoint, merge:** for one long computation made of independent parts, e.g. MCMC chains:
+  - run one part per array task, each checkpointing;
+  - the task that finds all parts done does the merge, under a `mkdir` lock, and writes a done marker;
+  - for example, `scripts/chain_tasks.py` run by an array job `jobs/chains_cpu.sh`, one chain per task.
+
+### Cores and GPUs in pools
+- **Core pinning:** some frameworks (JAX/XLA, some PyTorch operations) ignore `OMP_NUM_THREADS`. Generated jobs and the templates therefore pin each task to its `NSLOTS` cores with `taskset`, at different offsets for tasks that share a node.
+- **GPU preflight:** a worker on a node without a usable GPU would fail every unit it claims. The scripts check `nvidia-smi -L` first and exit before claiming anything. For JAX, also set `JAX_PLATFORMS=cuda` or `cpu`.
+
+### What the check step adds for pools
+- **Refuses:** a missing or malformed units file (bad `where`, duplicate claim names, CRLF), or a `DEADLINE` less than 10 minutes before h_rt.
+- **Warns about:**
+  - budgets that could reach h_rt or that end after the deadline;
+  - kinds without an estimate;
+  - more workers than units;
+  - `-tc` < `-t` in CPU pools.
+- **Shows** the pool's units, budget, deadline and last-fetched progress.
+
+## Uploads and .sccignore
+
+Each submit mirrors the project to `remote_dir`, except for:
+- what `.sccignore` lists;
+- the built-in exclusions: `.git/`, every Python environment, `__pycache__/`, `node_modules/`, `.claude/`, `.vscode/`, `.scc/`;
+- the fetch folders (`results/`, `logs/`).
+
+rsync sends only what changed, but **uploads never delete anything on the SCC**. Keep large or unneeded paths out from the start.
+
+- **`.sccignore`** uses rsync patterns:
+  - `name` matches anywhere;
+  - `/name` only at the root;
+  - `dir/` folders only;
+  - `*` stays within one folder level, `**` crosses folders;
+  - no `!` re-includes.
+- **`# SCC-INCLUDE: data/run3/ data/calib.csv`** in a job script uploads ignored inputs that this job needs (`includes=[...]` in a spec).
+- **The preview** (`scc preview`, and the check step) shows the file count, the size, the five largest files and each include. It warns above `upload_warn_mb`.
+- **Large shared inputs:** put data many jobs read on the SCC once, under `/projectnb/...`, and read it by absolute path.
+- **The kit's own job files** (`scc_pool.py`, `scc_run.py`, `scc-env`) go to `remote_dir/.scc-kit/<version>/`, apart from the project. Jobs find them through `$SCC_KIT`.
+
+## Python environments
+
+- **Local environments are never uploaded.** Any folder with a venv or conda env is skipped, and listed on the confirmation screen.
+- **With `uv.lock`, the SCC environment is built once per lockfile, at submit**, on the login node, under `remote_dir/.envs/<hash of uv.lock and .python-version>`.
+  - The same lockfile reuses the environment in under a second.
+  - A changed lockfile builds a new environment next to the old one, so running jobs keep theirs.
+  - A failed build stops the submit before `qsub`.
+- **Using it:** jobs get the path as `SCC_ENV`. Generated jobs and templates put it first on `PATH`, so calls just use `python`/`python3`.
+- **Pruning:** environments no job has started in for `env_prune_days` are removed.
+- **Opting out:** `python_env = "none"`. Without uv, build an env from a requirements file as `scc new --example fetch_test` does.
+- **Windows and WSL on the same folder** would share `.venv`. Give WSL its own with `export UV_PROJECT_ENVIRONMENT=.venv-linux` in WSL's `~/.bashrc`.
+
+## Following jobs
+
+- **The job record:** submitting records the job in `.scc/jobs.json` and starts a background watcher (`scc watch`; log `.scc/watch.log`) if none is running.
+- **Expected time:** from the `# EXPECT:` line, or derived from h_rt.
+- **Polling rates:** the watcher checks the queue (`scc queue`) at whichever rate comes first:
+  - every minute while a job waits to start (`polling.queue_sec`);
+  - every 5 minutes from 4 minutes before an expected end;
+  - every 15 minutes otherwise (`polling.long_min`).
+
+  It never tries to log in by itself.
+- **When a job leaves the queue:** it records `qacct` results per task (exit status, wall time, peak memory) and fetches the results. A task that exited 3 is recorded as *stopped*.
+- **Reading the record:** `scc status` (and `.scc/status.txt`, the same text, rewritten on every change) reads it without contacting the SCC.
+- **Dashboard:** `.scc/dashboard.html` shows every job with a progress bar, its description, one square per task, and a task table with links to the logs.
+
+**The status bar** (SCC Jobs):
+
+| Shows | Meaning |
+|---|---|
+| `sweep 12/40 · ~18m` | running: tasks done, time left |
+| `sweep queued` | waiting in the queue |
+| `sweep done · fetching` | finished, results being fetched |
+| `sweep 40 ok` | finished and fetched (clears once you've opened the job list) |
+| `sweep 2 failed` (red) | failed tasks or an error state |
+| `sweep 2 stopped · resubmit` (amber) | tasks saved their work and stopped before h_rt; resubmit |
+| `sweep 12/40 · log in` (amber) | jobs active but the SSH session is closed |
+| plug icon | jobs active but the watcher isn't running |
+
+- **Click** for the job list: each job's log, cancel buttons, and actions (new job, open session, refresh, dashboard, status, settings).
+- **Notifications** appear when results arrive, when tasks fail or stop, and when the session closes while jobs are active (`scc.notifications`).
+
+## After sleep or a restart
+
+- **Short sleep:** the watcher keeps running in WSL, but the SSH session usually dies. The watcher records the session as closed: the status bar turns amber (`log in`) and the dashboard says so. Click **Open session** once. It logs in, catches up on whatever finished, and makes sure the watcher runs.
+- **Restart, or WSL shut down:** when the extension sees active jobs and no watcher, it restarts the watcher (at most once every 10 minutes; `scc.autoStartWatcher`). Without the extension, run `scc watch --start` or `scc session`.
+
+## Cancelling a job
+
+The ⊘ button in the job list, the **Cancel** link in the hover, **SCC: Cancel Job…**, or `scc cancel ID`.
+- **Confirming:** each shows the job and how many running and queued tasks it stops before running `qdel`. Only jobs this project tracks can be cancelled.
+- **Afterwards:** the job is recorded as **cancelled**, not failed, and its logs and results so far are fetched.
+
+## Claude Code
+
+`scc init` sets Claude Code up for the kit.
+- **The rules:** `.claude/scc.md` holds the kit's capabilities, guidelines and rules: when to use the SCC, job types, required directives, GPU, pool and checkpoint rules, and uploads.
+  - It's written from your current settings and refreshed by `scc init` and `scc config set`.
+  - `CLAUDE.md` gets one sentence pointing to it, which also says never to run ssh, rsync, qsub or `scc submit`.
+- **The permissions:** `.claude/settings.json` lets Claude run `scc new`, `scc preview`, `scc status`, `scc pool status|check`, `scc config`, `scc doctor` and `scc dashboard` without asking. It forbids anything that contacts the SCC or changes the job record or settings, as well as `ssh`, `rsync`, `qsub` and `qdel`.
+- **Typical use:** Claude writes `jobs/NAME.py`, runs `scc new` and `scc preview`, and tells you the script is ready. You review it and submit.
+- **Windows-opened folders:** Claude reads `.scc/status.txt` for job status.
+
+## Upgrading
+
+```bash
+uv tool upgrade scc-kit        # the scc command
+scc extension install          # the matching extension (VS Code also offers this when they differ)
+scc init                       # in each project: refreshes .claude/scc.md and the permissions
+```
+Commands print a one-line reminder in projects whose kit files are older than the command.
+
+## Migrating from scc-install
+
+Projects set up by the old `scc-install` have `tools/scc.conf` and copies of the kit in `tools/`. Run `scc init` there once their jobs have finished; it refuses while an old-style watcher is running. It:
+- **settings:** moves the `scc.conf` settings into your defaults (lab-wide values, only those not set there yet) and the project's settings;
+- **old kit files:** moves the kit's files from `tools/` (with their `.bak` copies) and `scc-status/` to `.scc/old-kit/`, and keeps your own files in `tools/`;
+- **tasks:** removes the kit's tasks and inputs from `.vscode/tasks.json` and keeps yours;
+- **Claude:** swaps the old Claude permissions for new ones, and replaces CLAUDE.md's `## SCC batch jobs` section with the one-sentence pointer;
+- **job scripts:** offers to rewrite job scripts that use `tools/scc_pool.py` to `"$SCC_KIT/scc_pool.py"`.
+
+The job record (`.scc/jobs.json`) carries over unchanged. The old status bar extension is replaced by `scc extension install`; it has the same id.
+
+## Developing the kit
+
+```
+src/scc_kit/       the package: cli, config, init, jobgen (Job specs), newjob (scc new), jobs (record,
+                   watcher), pool (worker pool), run (call runner), doctor, vsix; data/ holds the bash
+                   engine, the dashboard, templates and examples
+vscode/            the extension (plain JavaScript, no build step); test/ has unit and integration tests
+tests/             pytest suite
+hatch_build.py     packages vscode/ into the wheel as scc_kit/data/scc-jobs.vsix
+```
+- **Tests**, in WSL from the repo root:
+  - `uv run --group dev python -m pytest`;
+  - `node vscode/test/model.test.js`;
+  - the VS Code integration test: see the header of `vscode/test/integration.js`.
+- **Building:** `uv build`.
+- **Releasing:** set `__version__` in `src/scc_kit/__init__.py`, add a CHANGELOG entry, tag `vX.Y.Z` and push; the release workflow attaches the wheel and the VSIX to the release.
+- **The install URL** (`git+https://github.com/Keenan-Wood/scc-kit`) is set in `INSTALL_SOURCE` (`src/scc_kit/__init__.py`) and in the extension's `scc.installSource` default.

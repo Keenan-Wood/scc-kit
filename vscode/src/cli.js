@@ -1,0 +1,89 @@
+// @ts-check
+'use strict';
+/**
+ * Running the `scc` command (scc-kit, installed in WSL) from VS Code.
+ *
+ * The extension host runs on Windows (extensionKind "ui") for both kinds of window:
+ * - a folder opened in Windows: commands go through `wsl.exe -e bash -lc`, started in the
+ *   folder (wsl.exe translates the Windows working directory);
+ * - a folder opened through WSL (vscode-remote://wsl+Distro/...): tasks run in WSL already,
+ *   so they call bash directly; background processes started from here use
+ *   `wsl.exe -d Distro --cd /linux/path`.
+ * On Linux or macOS everything calls bash directly. `bash -lc` loads the login profile, which
+ * puts ~/.local/bin (where `uv tool install` puts scc) on PATH. The setting scc.cliPath
+ * replaces the command name.
+ */
+const vscode = require('vscode');
+const cp = require('child_process');
+
+/** @param {vscode.WorkspaceFolder} folder */
+function isRemoteWsl(folder) {
+  return folder.uri.scheme === 'vscode-remote' && /^wsl\+/.test(folder.uri.authority);
+}
+
+function cliName() {
+  return vscode.workspace.getConfiguration('scc').get('cliPath', '') || 'scc';
+}
+
+/** bash -lc 'exec "$0" "$@"' scc ARGS... : no shell quoting of ARGS anywhere. @param {string[]} args */
+function bashArgs(args) {
+  return ['-lc', 'exec "$0" "$@"', cliName(), ...args];
+}
+
+/**
+ * How a task runs `scc ARGS` (tasks of a WSL window run inside WSL).
+ * @param {string[]} args @param {vscode.WorkspaceFolder} folder
+ */
+function taskExecution(args, folder) {
+  if (isRemoteWsl(folder) || process.platform !== 'win32') {
+    return new vscode.ProcessExecution('bash', bashArgs(args), { cwd: folder.uri.path });
+  }
+  return new vscode.ProcessExecution('wsl.exe', ['-e', 'bash', ...bashArgs(args)], { cwd: folder.uri.fsPath });
+}
+
+/**
+ * How a background process started by the extension runs `scc ARGS`.
+ * @param {string[]} args @param {vscode.WorkspaceFolder} folder
+ * @returns {{file: string, args: string[], cwd: string|undefined}}
+ */
+function processCommand(args, folder) {
+  if (process.platform !== 'win32') return { file: 'bash', args: bashArgs(args), cwd: folder.uri.fsPath };
+  if (isRemoteWsl(folder)) {
+    const distro = folder.uri.authority.replace(/^wsl\+/, '');
+    return { file: 'wsl.exe', args: ['-d', distro, '--cd', folder.uri.path, '-e', 'bash', ...bashArgs(args)], cwd: undefined };
+  }
+  return { file: 'wsl.exe', args: ['-e', 'bash', ...bashArgs(args)], cwd: folder.uri.fsPath };
+}
+
+/**
+ * Run `scc ARGS` and collect its output (for quick read-only queries).
+ * @param {string[]} args @param {vscode.WorkspaceFolder} folder @param {number} [timeout]
+ * @returns {Promise<{code: number, stdout: string, stderr: string}>}
+ */
+function run(args, folder, timeout = 30_000) {
+  const c = processCommand(args, folder);
+  return new Promise(resolve => {
+    cp.execFile(c.file, c.args, { cwd: c.cwd, timeout, windowsHide: true, maxBuffer: 4 << 20 },
+      (error, stdout, stderr) => {
+        const code = error ? (typeof error.code === 'number' ? error.code : 127) : 0;
+        resolve({ code, stdout: String(stdout), stderr: String(stderr) });
+      });
+  });
+}
+
+/** Start `scc ARGS` in the background, detached (keepalive, starting the watcher). */
+function spawnDetached(/** @type {string[]} */ args, /** @type {vscode.WorkspaceFolder} */ folder) {
+  const c = processCommand(args, folder);
+  try {
+    const child = cp.spawn(c.file, c.args, { cwd: c.cwd, detached: true, windowsHide: true, stdio: 'ignore' });
+    child.on('error', () => { /* reported by the CLI check */ });
+    child.unref();
+  } catch { /* reported by the CLI check */ }
+}
+
+/** Windows windows need a keepalive so WSL (the SSH session, the watcher) keeps running. */
+function needsKeepalive(/** @type {vscode.WorkspaceFolder} */ folder) {
+  return process.platform === 'win32' && !isRemoteWsl(folder);
+}
+
+module.exports = { taskExecution, processCommand, run, spawnDetached, needsKeepalive, isRemoteWsl, cliName };

@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# scc-task — run one kit command for a VS Code task: log it, and keep the terminal readable.
+#
+#   scc task [--pause] [--nolog] NAME -- SUBCOMMAND [ARG...]     (runs: scc SUBCOMMAND ARG...)
+#
+# The task's terminal closes when the task ends (VS Code task "close"). After a
+# failure this waits for Enter first, so the error can be read; --pause always waits
+# (for tasks whose output is the point, like job status).
+# Unless --nolog, the command and its output are appended to .scc/tasks.log with a header
+# and the exit status. Passwords and Duo prompts go straight to the terminal (/dev/tty),
+# never through here, so they are not logged. The log keeps its last ~1 MB.
+set -uo pipefail
+cd "${SCC_ROOT:?run this through the scc command}"
+
+pause=0 log=1
+while [[ ${1:-} == --* && ${1:-} != -- ]]; do
+  case $1 in
+    --pause) pause=1;;
+    --nolog) log=0;;
+    *) echo "scc-task: unknown option $1" >&2; exit 2;;
+  esac
+  shift
+done
+name=${1:?usage: scc-task [--pause] [--nolog] NAME -- COMMAND...}; shift
+[[ ${1:-} == -- ]] && shift
+(( $# )) || { echo "usage: scc-task [--pause] [--nolog] NAME -- COMMAND..." >&2; exit 2; }
+
+wait_enter() { # show the message; wait for Enter on the terminal itself, if there is one
+  if { : < /dev/tty; } 2>/dev/null; then
+    read -rp "$1" _ < /dev/tty || true
+  else
+    echo "$1"
+  fi
+}
+
+export PYTHONUNBUFFERED=1           # show (and log) Python output as it happens
+start=$(date +%s)
+if (( log )); then
+  LOG=.scc/tasks.log
+  mkdir -p .scc
+  if [[ -f $LOG ]] && (( $(wc -c < "$LOG") > 1048576 )); then   # keep the last ~512 KB
+    tail -c 524288 "$LOG" | sed '1d' > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
+  fi
+  printf '\n=== %s  %s: %s\n' "$(date '+%F %T')" "$name" "$*" >> "$LOG"
+  "$@" 2>&1 | tee -a "$LOG"
+  rc=${PIPESTATUS[0]}
+  printf '=== %s  %s: exit %d after %d s\n' "$(date '+%F %T')" "$name" "$rc" $(( $(date +%s) - start )) >> "$LOG"
+else
+  "$@"
+  rc=$?
+fi
+
+if (( rc != 0 )); then
+  echo
+  wait_enter "✗ '$name' failed (exit $rc)$( ((log)) && echo '; also in .scc/tasks.log'). Press Enter to close. "
+elif (( pause )); then
+  echo
+  wait_enter "Press Enter to close. "
+fi
+exit "$rc"

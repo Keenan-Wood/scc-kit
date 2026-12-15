@@ -1,0 +1,3 @@
+# Keep LF everywhere: bash scripts, job templates and .sccignore break with CRLF.
+* text=auto eol=lf
+*.vsix binary

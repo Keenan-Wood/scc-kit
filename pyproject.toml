@@ -1,0 +1,39 @@
+[project]
+name = "scc-kit"
+dynamic = ["version"]
+description = "Prepare, submit and track BU SCC batch jobs from WSL and VS Code"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Proprietary" }
+authors = [{ name = "Keenan Wood" }]
+dependencies = []
+classifiers = ["Private :: Do Not Upload"]
+
+[project.scripts]
+scc = "scc_kit.cli:main"
+
+[build-system]
+requires = ["hatchling>=1.21"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/scc_kit/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/scc_kit"]
+
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "hatch_build.py"
+
+[tool.hatch.build.targets.sdist]
+include = ["src/", "vscode/", "tests/", "hatch_build.py", "README.md", "CHANGELOG.md"]
+exclude = ["vscode/test/", "src/scc_kit/data/scc-jobs.vsix"]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.uv]
+link-mode = "copy"

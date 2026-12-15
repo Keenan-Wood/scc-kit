@@ -1,0 +1,3 @@
+jobs/fetch_test_files/.venv/bin/python jobs/fetch_test_files/test_job.py --task 1 --out results/fetch_test
+jobs/fetch_test_files/.venv/bin/python jobs/fetch_test_files/test_job.py --task 2 --out results/fetch_test
+jobs/fetch_test_files/.venv/bin/python jobs/fetch_test_files/test_job.py --task 3 --out results/fetch_test

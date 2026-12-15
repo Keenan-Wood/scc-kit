@@ -1,0 +1,262 @@
+import json
+import re
+import time
+
+import pytest
+
+from scc_kit import config, jobgen
+from scc_kit.jobgen import Job, SpecError, make_plan
+
+from .conftest import needs_linux
+
+
+@pytest.fixture
+def cfg():
+    c = config.load(None, env={})
+    c.values["project"] = "lab"
+    return c
+
+
+def job(**kw):
+    jobgen._REGISTRY.clear()
+    return Job("j", **kw)
+
+
+def test_array_chunking(cfg):
+    p = make_plan(job(minutes=12, cores=4).map("m.py:f", x=range(30)), cfg)
+    assert (p.kind, p.chunk, p.ntasks, p.tc) == ("array", 3, 10, 8)       # 8 x 4 cores = 32
+    assert p.hrt_s == 70 * 60                                              # 1.5 x 36 + 15 = 69 -> 70 min
+    assert p.expect_s == 2 * 36 * 60                                       # 2 waves of 36 min
+
+
+def test_small_work_becomes_single(cfg):
+    p = make_plan(job(minutes=2).map("m.py:f", x=range(20)), cfg)
+    assert p.kind == "single" and p.expect_s == 40 * 60
+
+
+def test_one_call_single(cfg):
+    p = make_plan(job(minutes=300).run("python long.py"), cfg)
+    assert p.kind == "single" and p.hrt_s == _min(1.5 * 300 + 15)
+
+
+def _min(m):
+    return int(-(-m * 60 // 300) * 300)
+
+
+def test_gpu_makes_pool_and_counts_shared_gpus(cfg):
+    p = make_plan(job(minutes=60, gpus=1, cores=4).map("m.py:f", x=range(10)), cfg)
+    assert p.kind == "pool" and p.device == "gpu"
+    assert p.workers_at_once == 2 and p.ntasks == 4 and p.tc == 4      # 2 shared + 2 for idle buy-in
+    assert p.budget_min == 360 and p.deadline_min == p.hrt_s // 60 - 10
+    assert p.gpu_c == "6.0"
+
+
+def test_uneven_times_make_pool_with_floor(cfg):
+    p = make_plan(job(minutes=30, max_minutes=240).map("m.py:f", x=range(40)), cfg)
+    assert p.kind == "pool" and p.est_floor and p.est_min == 240
+    assert p.hrt_s <= 12 * 3600
+
+
+def test_long_calls_reduce_chunk_and_refuse_impossible(cfg):
+    p = make_plan(job(minutes=200, kind="array").map("m.py:f", x=range(5)), cfg)
+    assert p.chunk == 1 and p.hrt_s <= 12 * 3600
+    with pytest.raises(SpecError, match="checkpoint"):
+        make_plan(job(minutes=800, kind="array").map("m.py:f", x=range(5)), cfg)
+    with pytest.raises(SpecError, match="limits.max_hrt"):
+        make_plan(job(minutes=800).run("x"), cfg)
+
+
+def test_limits_respected(cfg):
+    cfg.values["limits.max_tc"] = 4
+    p = make_plan(job(minutes=40).map("m.py:f", x=range(100)), cfg)
+    assert p.tc == 4 and p.ntasks == 100
+    with pytest.raises(SpecError, match="cores per GPU"):
+        make_plan(job(minutes=10, gpus=1, cores=16).map("m.py:f", x=range(3)), cfg)
+
+
+def test_unknown_minutes_needs_pilot(cfg):
+    with pytest.raises(jobgen.NeedPilot, match="--pilot"):
+        make_plan(job().map("m.py:f", x=range(3)), cfg)
+
+
+def test_grid_zip_calls_and_format():
+    j = job(minutes=1).map("m.py:f", a=[1, 2], b=["x", "y"], out="r/{a}_{b}.json")
+    assert [c.args for c in j.call_list][-1] == {"a": 2, "b": "y", "out": "r/2_y.json"}
+    assert len(j.call_list) == 4
+    j = job(minutes=1).zip("m.py:f", a=[1, 2, 3], b=[4, 5, 6], c=0)
+    assert [c.args for c in j.call_list] == [{"a": 1, "b": 4, "c": 0}, {"a": 2, "b": 5, "c": 0}, {"a": 3, "b": 6, "c": 0}]
+    with pytest.raises(SpecError, match="different lengths"):
+        job().zip("m.py:f", a=[1, 2], b=[1, 2, 3])
+    j = job(minutes=1).calls("m.py:f", [{"a": 1}, [2, 3]])
+    assert [c.args for c in j.call_list] == [{"a": 1}, [2, 3]]
+    j = job(minutes=1).command("python fit.py --seed {seed}", seed=range(3))
+    assert [c.target for c in j.call_list][-1] == "python fit.py --seed 2"
+    with pytest.raises(SpecError, match="no parameter named 'x'"):
+        job().map("m.py:f", out="r/{x}.json")
+
+
+def test_non_json_arguments_refused():
+    with pytest.raises(SpecError, match="not a JSON value"):
+        job().map("m.py:f", x=[object()])
+    with pytest.raises(SpecError, match="not a JSON value"):
+        job().map("m.py:f", x=float("nan"))
+
+
+def test_target_checks(proj):
+    j = job(minutes=1).map("src/model.py:run_case", phi=[1], seed=[2], nope=3)
+    assert "no parameter named 'nope'" in jobgen.check_targets(j, proj)[0]
+    j = job(minutes=1).map("src/model.py:run_case", phi=[1])
+    assert "'seed' is required" in jobgen.check_targets(j, proj)[0]
+    j = job(minutes=1).map("src/model.py:missing", x=[1])
+    assert "has no function 'missing'" in jobgen.check_targets(j, proj)[0]
+    j = job(minutes=1).map("src/nofile.py:f", x=[1])
+    assert "not found" in jobgen.check_targets(j, proj)[0]
+    assert jobgen.check_targets(job(minutes=1).map("src.model:run_case", phi=[1], seed=[1]), proj) == []
+
+
+SPEC = '''\
+from scc_kit import Job
+job = Job("sweep", minutes=12, cores=4, summary="test sweep")
+job.map("src/model.py:run_case", phi=[0.1, 0.2, 0.3], seed=range(10), out="results/s/{phi}_{seed}.json")
+'''
+
+
+@needs_linux
+@pytest.mark.parametrize("spec,kind,companion", [
+    (SPEC, "array", "tasks"),
+    (SPEC.replace("cores=4", "cores=4, gpus=1"), "pool", "units"),
+    (SPEC.replace("minutes=12", "minutes=1"), "single", "tasks"),
+    (SPEC.replace("minutes=12", "minutes=30, max_minutes=200"), "pool", "units"),
+])
+def test_generated_scripts_pass_preview(proj, scc, spec, kind, companion):
+    (proj / "jobs").mkdir(exist_ok=True)
+    (proj / "jobs" / "sweep.py").write_text(spec)
+    r = scc(proj, "new", "jobs/sweep.py")
+    assert f"type: {kind}" in r.stdout, r.stdout
+    sh = (proj / "jobs" / "sweep.sh").read_text()
+    assert sh.startswith("#!/bin/bash -l\n") and sh.endswith("\n") and jobgen.GENERATED in sh
+    lines = [ln for ln in (proj / "jobs" / f"sweep.{companion}").read_text().splitlines() if not ln.startswith("#")]
+    assert len(lines) == 30 and '"$SCC_KIT/scc_run.py" --job sweep --call 1 ' in lines[0]
+    r = scc(proj, "preview", "jobs/sweep.sh", check=False)
+    assert r.returncode == 0 and "✓ checks passed" in r.stdout, r.stdout + r.stderr
+    if kind == "pool":
+        assert " pool jobs/sweep.units: 30 of 30 units" in r.stdout
+
+
+@needs_linux
+def test_regenerate_switches_companion_and_protects_hand_written(proj, scc):
+    (proj / "jobs").mkdir(exist_ok=True)
+    (proj / "jobs" / "sweep.py").write_text(SPEC)
+    scc(proj, "new", "jobs/sweep.py")
+    assert (proj / "jobs" / "sweep.tasks").exists()
+    (proj / "jobs" / "sweep.py").write_text(SPEC.replace("cores=4", "cores=4, gpus=1"))
+    scc(proj, "new", "jobs/sweep.py")
+    assert (proj / "jobs" / "sweep.units").exists() and not (proj / "jobs" / "sweep.tasks").exists()
+    (proj / "jobs" / "mine.sh").write_text("#!/bin/bash -l\n# mine\n")
+    (proj / "jobs" / "mine.py").write_text(SPEC.replace('"sweep"', '"mine"'))
+    r = scc(proj, "new", "jobs/mine.py", check=False)
+    assert r.returncode == 1 and "wasn't made by scc new" in r.stderr
+    assert (proj / "jobs" / "mine.sh").read_text() == "#!/bin/bash -l\n# mine\n"
+
+
+@needs_linux
+def test_flags_write_the_same_as_a_spec(proj, scc):
+    scc(proj, "new", "a", "--call", "src/model.py:run_case", "--grid", "phi=0.1,0.2,0.3", "--grid", "seed=0:10",
+        "--grid", "out=results/s/{phi}_{seed}.json", "--minutes", "12", "--cores", "4", "--summary", "test sweep")
+    (proj / "jobs" / "b.py").write_text(SPEC.replace('"sweep"', '"b"'))
+    scc(proj, "new", "jobs/b.py")
+    a = (proj / "jobs" / "a.tasks").read_text().replace("--job a ", "--job X ").split("\n", 1)[1]
+    b = (proj / "jobs" / "b.tasks").read_text().replace("--job b ", "--job X ").split("\n", 1)[1]
+    assert a == b
+
+
+@needs_linux
+def test_wizard_scripted(proj, scc):
+    answers = "\n".join([
+        "1",                          # a Python function
+        "src/model.py:run_case",
+        "0.1,0.2,0.3",                # phi
+        "0:10",                       # seed
+        "results/s/{phi}_{seed}.json",  # out (has a default; given here)
+        "grid",
+        "12",                         # minutes
+        "",                           # similar times
+        "4",                          # cores
+        "0",                          # gpus
+        "sweep",                      # name
+        "test sweep",                 # summary
+    ]) + "\n"
+    r = _wizard(proj, answers)
+    assert "wrote jobs/sweep.py" in r
+    spec = (proj / "jobs" / "sweep.py").read_text()
+    assert "minutes=12" in spec and "cores=4" in spec and "seed=range(0, 10)" in spec
+    scc(proj, "new", "jobs/sweep.py")                  # what `scc new` does after the wizard
+    (proj / "jobs" / "ref.py").write_text(SPEC.replace('"sweep"', '"ref"'))
+    scc(proj, "new", "jobs/ref.py")
+    a = (proj / "jobs" / "sweep.tasks").read_text().replace("--job sweep ", "--job X ").split("\n", 1)[1]
+    b = (proj / "jobs" / "ref.tasks").read_text().replace("--job ref ", "--job X ").split("\n", 1)[1]
+    assert a == b
+
+
+def _wizard(proj, answers):
+    """Drive jobgen.wizard with scripted answers, then generate as `scc new` would."""
+    import io
+    import contextlib
+    import os
+    feed = iter(answers.split("\n"))
+    out = io.StringIO()
+    old = os.getcwd()
+    os.chdir(proj)
+    try:
+        c = config.load(proj)
+        with contextlib.redirect_stdout(out):
+            path = jobgen.wizard(proj, c, ask=lambda prompt: next(feed), say=print)
+    finally:
+        os.chdir(old)
+    return out.getvalue() + f"\n{path}"
+
+
+@needs_linux
+def test_pilot_and_from_pilot(proj, scc):
+    (proj / "jobs").mkdir(exist_ok=True)
+    (proj / "jobs" / "sweep.py").write_text(SPEC.replace("minutes=12", "minutes=None"))
+    r = scc(proj, "new", "jobs/sweep.py", check=False)
+    assert r.returncode == 1 and "--pilot" in r.stderr
+    r = scc(proj, "new", "jobs/sweep.py", "--pilot")
+    pilot = (proj / "jobs" / "sweep_pilot.sh").read_text()
+    assert "#$ -l h_rt=3:00:00" in pilot and "-N sweep_pilot" in pilot
+    assert len([x for x in (proj / "jobs" / "sweep_pilot.tasks").read_text().splitlines() if not x.startswith("#")]) == 3
+    # a fetched pilot: record + log with per-call times (8, 10 and 30 minutes: uneven)
+    (proj / ".scc").mkdir(exist_ok=True)
+    (proj / ".scc" / "jobs.json").write_text(json.dumps({"jobs": {"77": {
+        "id": "77", "name": "sweep_pilot", "state": "finished", "fetched_at": time.time(), "submitted": 1}}}))
+    (proj / "logs").mkdir(exist_ok=True)
+    (proj / "logs" / "sweep_pilot.77.log").write_text(
+        "=== exit 0 after 480 s | a\n=== exit 0 after 600 s | b\n=== exit 0 after 1800 s | c\n=== exit 1 after 5 s | d\n")
+    r = scc(proj, "new", "jobs/sweep.py", "--from-pilot")
+    assert "median 10.0 min, longest 30.0 min -> minutes=12, max_minutes=36" in r.stdout, r.stdout
+    spec = (proj / "jobs" / "sweep.py").read_text()
+    assert "minutes=12, max_minutes=36" in spec
+    assert "type: pool" in r.stdout and (proj / "jobs" / "sweep.units").exists()
+
+
+@needs_linux
+def test_template_and_example(proj, scc):
+    scc(proj, "new", "mypool", "--template", "pool")
+    text = (proj / "jobs" / "mypool.sh").read_text()
+    assert "#$ -P lab" in text and "#$ -N mypool" in text and "UNITS=jobs/mypool.units" in text
+    assert "#$ -l buyin" not in text and (proj / "jobs" / "mypool.units").exists()
+    scc(proj, "new", "--example", "pool_test")
+    r = scc(proj, "preview", "jobs/pool_test.sh", check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+@needs_linux
+def test_submit_py_generates_then_prechecks_nothing_remote(proj, scc, env):
+    """`scc submit jobs/x.py --precheck` makes the script, runs the local check, saves key points."""
+    (proj / "jobs").mkdir(exist_ok=True)
+    (proj / "jobs" / "sweep.py").write_text(SPEC)
+    r = scc(proj, "submit", "jobs/sweep.py", "--precheck")
+    check = json.loads((proj / ".scc" / "submit-check.json").read_text())
+    assert check["script"] == "jobs/sweep.sh" and any(p.startswith("array 10 tasks") for p in check["points"])
+    assert "scc submit 'jobs/sweep.sh'" in r.stdout
