@@ -314,6 +314,53 @@ def parse_date(s):
     return None
 
 
+SIZE_UNITS = {"": 1, "K": 1024, "M": 1024 ** 2, "G": 1024 ** 3, "T": 1024 ** 4}
+
+
+def parse_size(s):
+    """qacct sizes ('167.363M', '1.2G', '0.000') -> bytes, or None."""
+    m = re.match(r"^\s*([\d.]+)\s*([KMGT]?)", str(s or ""), re.I)
+    return round(float(m.group(1)) * SIZE_UNITS[m.group(2).upper()]) if m else None
+
+
+def num(s, kind=float):
+    m = re.match(r"^\s*(-?[\d.]+)", str(s or ""))
+    try:
+        return kind(float(m.group(1))) if m else None
+    except ValueError:
+        return None
+
+
+# SGE `failed` codes worth explaining, and exit statuses from signals (128 + signal).
+FAILED_WHY = {
+    26: "couldn't open the job's output/log file (does the -o folder exist on the SCC?)",
+    27: "couldn't open the job's error file",
+    28: "couldn't open the job's input file",
+    37: "the scheduler stopped it at a limit (h_rt, or a memory or CPU limit)",
+    100: "it ended through a signal (see the exit status)",
+}
+SIGNAL_WHY = {9: "killed (SIGKILL): a limit such as h_rt or memory, the process reaper, or qdel",
+              15: "terminated (SIGTERM)", 6: "aborted (SIGABRT)", 11: "crashed (segmentation fault)",
+              24: "CPU time limit reached (SIGXCPU)", 12: "soft run-time limit reached (SIGUSR2)",
+              10: "soft limit warning (SIGUSR1)"}
+
+
+def why_failed(failed, exit_s):
+    """A plain explanation of an unsuccessful task, or None."""
+    code = num(failed, int) or 0
+    reasons = []
+    if code and code in FAILED_WHY and code != 100:
+        reasons.append(FAILED_WHY[code])
+    elif code and code != 100:
+        reasons.append("SGE couldn't run it: " + str(failed))
+    ex = num(exit_s, int)
+    if ex is not None and ex > 128 and ex - 128 in SIGNAL_WHY:
+        reasons.append(SIGNAL_WHY[ex - 128])
+    elif code == 100:
+        reasons.append(FAILED_WHY[100])
+    return "; ".join(reasons) or None
+
+
 def parse_qacct(text):
     """'### ID' + `qacct -j ID` output, repeated -> {id: {'tasks': {tid: rec}, 'error': str}}"""
     jobs, cur, blocks = {}, None, None
@@ -337,13 +384,22 @@ def parse_qacct(text):
                 state = "stopped"               # saved its work before h_rt: resubmit
             else:
                 state = "failed"
+            rss_kb = num(b.get("ru_maxrss"))
             rec = {"state": state,
                    "exit": exit_s, "failed": failed,
                    "host": b.get("hostname", "").split(".")[0] or None,
+                   "queue": b.get("qname") or None,
+                   "qsub": parse_date(b.get("qsub_time", "")),
                    "start": parse_date(b.get("start_time", "")),
                    "end": parse_date(b.get("end_time", "")),
                    "wall": float(m.group(0)) if m else None,
+                   "cpu": num(b.get("cpu")),                  # CPU seconds, all processes
+                   "slots": num(b.get("slots"), int),
+                   "rss": round(rss_kb * 1024) if rss_kb is not None else None,  # largest process
+                   "vmem": parse_size(b.get("maxvmem")),      # all processes, virtual
                    "maxvmem": b.get("maxvmem") or None}
+            if state == "failed":
+                rec["why"] = why_failed(failed, exit_s)
             old = tasks.get(tid)               # a rescheduled task has several records: keep the last
             if old is None or (rec["end"] or 0) >= (old["end"] or 0):
                 tasks[tid] = rec
@@ -368,6 +424,118 @@ def parse_qacct(text):
             blocks[-1][kv.group(1)] = kv.group(2)
     close()
     return jobs
+
+
+# ---------------------------------------------------------------- usage and advice
+OMP_CORES = [*range(1, 29), 32, 36]          # what '-pe omp N' accepts (as config.OMP_CORES)
+
+
+def human_bytes(n):
+    if n is None:
+        return "?"
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return f"{n:.0f} {unit}" if unit in ("B", "KB") else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+def requested_memory(script, slots):
+    """Bytes requested through '-l mem_per_core=' (times the slots), or None."""
+    try:
+        text = Path(script).read_text(errors="replace") if script else ""
+    except OSError:
+        return None
+    m = re.search(r"^#\$.*\bmem_per_core=([\d.]+[KMGT]?)", text, re.M | re.I)
+    per = parse_size(m.group(1)) if m else None
+    return per * max(1, slots or 1) if per else None
+
+
+def usage(j):
+    """What the job's tasks used, from their accounting records (own jobs only)."""
+    recs = [r for r in (j.get("tasks") or {}).values() if r.get("wall") is not None]
+    if not recs:
+        return None
+    walls = sorted(r["wall"] for r in recs)
+    slots = max([r.get("slots") or 0 for r in recs] + [j.get("slots") or 1])
+    # cores busy on average = CPU seconds / wall seconds, for tasks long enough to tell
+    loads = sorted(r["cpu"] / r["wall"] for r in recs if r.get("cpu") is not None and r["wall"] >= 60)
+    starts = [r["start"] for r in recs if r.get("start")]
+    qsubs = [r["qsub"] for r in recs if r.get("qsub")]
+    vmem = [v for v in (r.get("vmem") or parse_size(r.get("maxvmem")) for r in recs) if v]   # older records: text
+    rss = [r["rss"] for r in recs if r.get("rss")]
+    u = {"tasks": len(recs), "wall_max": walls[-1], "wall_median": walls[len(walls) // 2],
+         "hrt": secs(j.get("hrt")) if j.get("hrt") else None, "slots": slots,
+         "cores_used": round(loads[len(loads) // 2], 2) if loads else None,
+         "cores_used_max": round(loads[-1], 2) if loads else None,
+         "wait": round(min(starts) - min(qsubs)) if starts and qsubs else None,
+         "vmem_max": max(vmem) if vmem else None, "rss_max": max(rss) if rss else None,
+         "mem_requested": requested_memory(j.get("script"), slots)}
+    return u
+
+
+def _round_up_5min(s):
+    return int(math.ceil(s / 300.0) * 300)
+
+
+def advice(j, u):
+    """Short suggestions from a finished job's usage: h_rt, cores, memory, failures."""
+    if not u:
+        return []
+    out = []
+    recs = list((j.get("tasks") or {}).values())
+    hrt = u["hrt"]
+    killed = [r for r in recs if (num(r.get("exit"), int) or 0) == 137 or (num(r.get("failed"), int) or 0) == 37]
+    at_limit = [r for r in killed if hrt and (r.get("wall") or 0) >= hrt - 60]
+    early = [r for r in killed if r not in at_limit]
+    if at_limit:
+        out.append(f"{len(at_limit)} task(s) reached h_rt {hms(hrt)} and were stopped: raise h_rt (up to "
+                   f"limits.max_hrt), or have the work save its progress and exit 3 so a resubmit continues it.")
+    if early:
+        mem = f" (peak {human_bytes(u['vmem_max'])} virtual" + (
+            f" of {human_bytes(u['mem_requested'])} requested)" if u["mem_requested"] else ")")
+        out.append(f"{len(early)} task(s) were killed before h_rt: often memory{mem if u['vmem_max'] else ''} "
+                   "or more processors than requested; see the log.")
+    no_log = [r for r in recs if (num(r.get("failed"), int) or 0) == 26]
+    if no_log:
+        out.append(f"{len(no_log)} task(s) couldn't open their log file: does the -o folder exist on the SCC?")
+    other = [r for r in recs if r.get("why") and r not in killed and r not in no_log]
+    if other:
+        out.append(f"{len(other)} task(s) failed: {other[0]['why']}.")
+    ok = [r for r in recs if r.get("state") == "ok"]
+    if hrt and ok and len(ok) == len(recs) and hrt >= 3600 and u["wall_max"] < 0.4 * hrt:
+        new = max(900, _round_up_5min(1.5 * u["wall_max"] + 900))
+        if new < hrt:
+            out.append(f"The longest task took {hms(u['wall_max'])} of h_rt {hms(hrt)}: h_rt {hms(new)} would do "
+                       "(1.5x + 15 min), and shorter jobs often start sooner.")
+    used, slots = u["cores_used"], u["slots"]
+    if used is not None and slots:
+        if (u["cores_used_max"] or 0) > slots * 1.05:
+            out.append(f"Tasks kept up to {u['cores_used_max']:.1f} cores busy but requested {slots}: the SCC stops "
+                       "jobs that use more processors than requested. Set OMP_NUM_THREADS=$NSLOTS (the kit's "
+                       "scripts also pin tasks to their cores) or request more cores.")
+        elif slots > 1 and not j.get("gpus") and u["wall_median"] >= 300 and used < 0.5 * slots:
+            want = next(c for c in OMP_CORES if c >= max(1, math.ceil(used * 1.25)))
+            if want < slots:
+                out.append(f"Tasks kept about {used:.1f} of their {slots} cores busy: -pe omp {want} would do, "
+                           "and smaller requests start sooner.")
+    if u["mem_requested"] and u["vmem_max"] and u["vmem_max"] > 0.9 * u["mem_requested"]:
+        out.append(f"Peak memory {human_bytes(u['vmem_max'])} came within 10% of the {human_bytes(u['mem_requested'])} "
+                   "requested: request more (mem_per_core) before the data grows.")
+    return out
+
+
+def usage_line(u):
+    """One line for status.txt and `scc status`."""
+    if not u:
+        return ""
+    parts = [f"longest {hms(u['wall_max'])}" + (f" of h_rt {hms(u['hrt'])}" if u["hrt"] else "")]
+    if u["cores_used"] is not None:
+        parts.append(f"~{u['cores_used']:.1f} of {u['slots']} core(s) busy")
+    if u["vmem_max"]:
+        parts.append(f"peak mem {human_bytes(u['vmem_max'])}")
+    if u["wait"] is not None:
+        parts.append(f"waited {hms(u['wait'])} to start")
+    return " · ".join(parts)
 
 
 # ---------------------------------------------------------------- subcommands
@@ -461,8 +629,14 @@ def cmd_acct(a):
                 ok = len(info["tasks"]) - bad - stop
                 j["acct"] = {"ok": ok, "failed": bad, "stopped": stop, "at": now}
                 j.pop("acct_error", None)
+                j["usage"] = usage(j)
+                j["advice"] = advice(j, j["usage"])
                 more = f", {stop} stopped (resubmit to continue)" if stop else ""
                 print(f" {jid}: {ok} task(s) ok, {bad} failed{more}")
+                if j["usage"]:
+                    print(f"   {usage_line(j['usage'])}")
+                for tip in j["advice"]:
+                    print(f"   -> {tip}")
             else:
                 j["acct_error"] = info["error"] or "no accounting record"
                 print(f" {jid}: no accounting record ({j['acct_error']})")
@@ -558,6 +732,10 @@ def _print_status(st):
                 stop = f", {ac['stopped']} stopped (resubmit)" if ac and ac.get("stopped") else ""
                 res = f"  {ac['ok']} ok{stop}, {ac['failed']} failed" if ac else ""
             print(f"{j['id']:>9}  {j['name'][:14]:<14} finished ~{fmt_t(j['finished_at'])}  {f}{res}")
+            if j.get("usage"):
+                print(f"{'':>11}{usage_line(j['usage'])}")
+            for tip in j.get("advice") or []:
+                print(f"{'':>11}-> {tip}")
 
     if watcher_running():
         due, why = next_poll(st, now)

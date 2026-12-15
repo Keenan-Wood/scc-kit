@@ -36,6 +36,7 @@ The kit becomes an installable package, `scc-kit`, with the `scc` command (insta
 - **The SSH host isn't asked:** `scc init` uses the `Host scc` block (or another block pointing at an SCC login node, also through `Include`). A server name such as `scc1.bu.edu` (from `--host`, `scc config set`, an old setting) becomes its block's alias, and commands that connect check the block before anything runs.
 - **Python envs that need compiling are built in a job, not on the login node.** Prebuilt wheels still install on the login node at submit (`uv sync --no-build`); a package that needs compiling (or a maturin/scikit-build/meson project) is built by a 4-core build job, and the submitted job waits for it (`-hold_jid`). Still one submit: the preview says which way it goes. A failed build holds the waiting job; submitting again retries.
 - **`scc new --example net_test`** checks that a batch node can download packages (PyPI), Python (GitHub) and compile C.
+- **What jobs used, and advice.** The `qacct` records the kit already fetches now keep CPU time, slots, resident and virtual peak memory, the queue and the wait to start, with plain reasons for failures. Finished jobs get a usage line and suggestions (h_rt, cores, memory) in `scc status`, `.scc/status.txt`, the dashboard and the finish notification. No extra SCC queries; own jobs only.
 - **Lighter polling:** a job waiting to start is checked every minute for its first 10 minutes, then every 5 minutes.
 - **README:** data rules for the SCC, and where to get help from BU Research Computing.
 

@@ -290,9 +290,11 @@ function notices(m) {
     if (v.phase !== 'done') continue;
     const res = j.acct ? `: ${j.acct.ok} ok${v.stopped ? `, ${v.stopped} stopped` : ''}${j.acct.failed ? `, ${j.acct.failed} failed` : ''}` : '';
     const resume = v.stopped ? ' · stopped tasks saved their work: resubmit the job to continue' : '';
+    const tips = (j.advice || []).length;
+    const advice = tips ? ` · ${tips === 1 ? 'a suggestion' : `${tips} suggestions`} on the dashboard (h_rt, cores, memory)` : '';
     out.push({ key: `done:${j.id}`, severity: v.failed || v.stopped ? 'warning' : 'info', job: j.id,
       actions: ['Open log', 'Dashboard'],
-      text: `SCC job ${j.name} finished${res} · results fetched${j.acct_error ? ' (no accounting record yet)' : ''}${resume}` });
+      text: `SCC job ${j.name} finished${res} · results fetched${j.acct_error ? ' (no accounting record yet)' : ''}${resume}${advice}` });
   }
   if (m.sessionClosed && m.active.length) {
     out.push({ key: `session:${m.sessionClosed}`, severity: 'warning', actions: ['Open session'],

@@ -455,7 +455,14 @@ rsync sends only what changed, but **uploads never delete anything on the SCC**.
   - every 15 minutes otherwise (`polling.long_min`).
 
   It never tries to log in by itself.
-- **When a job leaves the queue:** it records `qacct` results per task (exit status, wall time, peak memory) and fetches the results. A task that exited 3 is recorded as *stopped*.
+- **When a job leaves the queue:** it records `qacct` results per task and fetches the results. A task that exited 3 is recorded as *stopped*.
+- **What a job used, and advice.** From those same `qacct` records (no extra SCC queries, and only your own jobs), the kit keeps per task the wall time, CPU time and slots, peak memory (virtual and resident), the queue and the time waited to start, and for failed tasks a plain reason (e.g. "reached h_rt", "killed (SIGKILL)", "couldn't open its log file"). For the job it shows one line, such as `longest 0:31:05 of h_rt 12:00:00 · ~1.2 of 8 core(s) busy · peak mem 2.1 GB · waited 0:04:10 to start`, and suggestions where they apply:
+  - **h_rt:** tasks stopped at h_rt, or an h_rt far longer than needed (suggests 1.5 × the longest task + 15 min; shorter jobs often start sooner);
+  - **cores:** tasks that kept far fewer cores busy than requested (CPU jobs of 5 minutes or more), or more than requested, which the SCC stops;
+  - **memory:** a peak within 10% of `mem_per_core` × cores, or tasks killed early;
+  - **failures** with a known cause.
+
+  They appear in `scc status`, `.scc/status.txt`, on the dashboard (with a *Cores busy* column per task) and in the notification when the job finishes.
 - **Reading the record:** `scc status` (and `.scc/status.txt`, the same text, rewritten on every change) reads it without contacting the SCC.
 - **Dashboard:** `.scc/dashboard.html` shows every job with a progress bar, its description, one square per task, and a task table with links to the logs.
 

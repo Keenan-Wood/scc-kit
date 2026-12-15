@@ -81,6 +81,8 @@ test('fetched with acct: ok until seen, then idle; info notice', () => {
   assert.equal(n.key, 'done:7');
   assert.equal(n.severity, 'info');
   assert.equal(n.text, 'SCC job job7 finished: 40 ok · results fetched');
+  const [n2] = ui.notices(summarize(rec({ ...j, advice: ['h_rt 1:00:00 would do', '-pe omp 2 would do'] })));
+  assert.match(n2.text, /results fetched · 2 suggestions on the dashboard \(h_rt, cores, memory\)$/);
 });
 
 test('acct failures: red until seen, warning notice', () => {

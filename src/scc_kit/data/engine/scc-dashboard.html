@@ -64,6 +64,9 @@ tr:last-child td { border-bottom: 0; }
 a { color: var(--running); text-decoration: none; }
 a:hover { text-decoration: underline; }
 .note { color: var(--muted); font-size: 13px; margin-top: 12px; }
+.usage { color: var(--muted); font-size: 13px; margin-top: 10px; }
+.advice { margin: 8px 0 0; padding-left: 18px; font-size: 13px; }
+.advice li { margin: 3px 0; }
 .empty { color: var(--muted); padding: 4px 0 8px; }
 footer { margin-top: 44px; color: var(--muted); font-size: 12px; display: flex; flex-direction: column; gap: 10px; }
 .legend { display: flex; gap: 16px; flex-wrap: wrap; }
@@ -111,6 +114,22 @@ function clock(t) {
   const hm = pad(d.getHours()) + ":" + pad(d.getMinutes());
   return d.toDateString() === new Date().toDateString() ? hm : (d.getMonth() + 1) + "/" + d.getDate() + " " + hm;
 }
+function bytes(n) {
+  if (n == null) return "?";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i < 2 ? n.toFixed(0) : n.toFixed(1)) + " " + u[i];
+}
+
+function usageLine(u) {   // as usage_line() in jobs.py
+  const parts = ["longest " + dur(u.wall_max) + (u.hrt ? " of h_rt " + dur(u.hrt) : "")];
+  if (u.cores_used != null) parts.push("~" + u.cores_used.toFixed(1) + " of " + u.slots + " core(s) busy");
+  if (u.vmem_max) parts.push("peak mem " + bytes(u.vmem_max));
+  if (u.wait != null) parts.push("waited " + dur(u.wait) + " to start");
+  return parts.join(" · ");
+}
+
 function dur(s) {
   s = Math.max(0, Math.round(s));
   const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
@@ -250,7 +269,7 @@ function taskTip(t) {
   return ["task " + t.id, LABEL[t.cls], t.host, t.start ? "start " + clock(t.start) : "",
           t.end ? "end " + clock(t.end) : t.ended_by ? "ended by " + clock(t.ended_by) : "",
           t.wall != null ? "wall " + dur(t.wall) : "", t.exit != null ? "exit " + t.exit : "",
-          t.maxvmem ? "mem " + t.maxvmem : ""].filter(Boolean).join(" · ");
+          t.maxvmem ? "mem " + t.maxvmem : "", t.why || ""].filter(Boolean).join(" · ");
 }
 
 function taskTable(j, tasks) {
@@ -259,12 +278,13 @@ function taskTable(j, tasks) {
   const shown = tasks.filter(t => t.cls !== "queued" || tasks.length <= 50).slice(0, 500);
   const rows = shown.map(t => el("tr", {},
     el("td", {}, t.id),
-    el("td", { color: COLOR[t.cls] }, LABEL[t.cls] + (t.failed && t.failed !== "0" && t.cls === "failed" ? " (" + t.failed + ")" : "")),
+    el("td", { color: COLOR[t.cls], title: t.why || "" }, LABEL[t.cls] + (t.failed && t.failed !== "0" && t.cls === "failed" ? " (" + t.failed + ")" : "")),
     el("td", {}, t.host || "–"),
     el("td", {}, t.start ? clock(t.start) : "–"),
     el("td", {}, t.end ? clock(t.end) : t.ended_by ? "by " + clock(t.ended_by) : "–"),
     el("td", {}, t.wall != null ? dur(t.wall) : t.start && t.cls === "running" ? live(() => dur(now() - t.start)) : "–"),
-    el("td", {}, t.exit != null ? String(t.exit) : "–"),
+    el("td", {}, t.cpu != null && t.wall ? (t.cpu / t.wall).toFixed(1) + (t.slots ? " / " + t.slots : "") : "–"),
+    el("td", { title: t.why || "" }, t.exit != null ? String(t.exit) : "–"),
     el("td", {}, t.maxvmem || "–"),
     el("td", {}, logOf[t.id] ? el("a", { href: logOf[t.id] }, "log") : "")));
   const key = "open-" + j.id;
@@ -272,7 +292,7 @@ function taskTable(j, tasks) {
     el("summary", {}, "Task details"),
     el("div", { class: "tablewrap" },
       el("table", {},
-        el("thead", {}, el("tr", {}, ["Task", "State", "Host", "Start", "End", "Wall", "Exit", "Max mem", ""].map(h => el("th", {}, h)))),
+        el("thead", {}, el("tr", {}, ["Task", "State", "Host", "Start", "End", "Wall", "Cores busy", "Exit", "Max mem", ""].map(h => el("th", {}, h)))),
         el("tbody", {}, rows))),
     shown.length < tasks.length ? el("div", { class: "note" }, (tasks.length - shown.length) + " queued task(s) not listed") : null);
   d.addEventListener("toggle", () => sessionSet(key, d.open));
@@ -293,6 +313,8 @@ function card(j) {
   if (j.description) c.append(el("div", { class: "desc" }, j.description.split("\n").map(p => el("p", {}, p))));
   if (tasks.length > 1) c.append(el("div", { class: "tasks" },
     tasks.map(t => el("div", { class: "sq " + t.cls, bg: COLOR[t.cls], title: taskTip(t) }))));
+  if (j.usage) c.append(el("div", { class: "usage" }, "Used: " + usageLine(j.usage)));
+  if (j.advice && j.advice.length) c.append(el("ul", { class: "advice" }, j.advice.map(a => el("li", {}, a))));
   if (Object.keys(j.tasks || {}).length) c.append(taskTable(j, tasks));   // only with recorded task data
   if (j.state === "finished" && !j.acct)
     c.append(el("div", { class: "note" }, j.acct_error ? "No accounting record: " + j.acct_error

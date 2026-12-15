@@ -69,5 +69,8 @@ Current settings (`scc config` shows them all, with where each comes from): proj
 - Inputs that `.sccignore` excludes go in `# SCC-INCLUDE: path …` lines of the job (or `includes=[...]` in a spec). Never include `results/` or `logs/`, and never ignore code or config a job imports. In the preview, check the upload size and largest files; suggest placing very large shared inputs on the SCC once (under `/projectnb/...`) and reading them by absolute path.
 - Results come back to `results/` and `logs/` when I fetch, or automatically when the watcher sees a job leave the queue.
 
+## Right-sizing from finished jobs
+- After a job finishes, `.scc/status.txt` and `.scc/jobs.json` show what it used: per task `wall`, `cpu`, `slots`, `vmem`/`rss` (bytes), `qsub`/`start` (queue wait) and `why` for failures; per job `usage` and `advice`. Use them when writing the next job of the same kind: h_rt from the longest task (1.5x + 15 min), cores from `cpu / wall`, memory from the peak, and say which numbers you based it on.
+
 ## Handing a job over
 - Run `scc preview jobs/NAME.sh` and fix anything it reports. Then tell me the script's path and that it is ready to submit.

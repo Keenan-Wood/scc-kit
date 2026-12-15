@@ -8,14 +8,14 @@
 
 /**
  * @typedef {{state?: string, host?: string, start?: number, end?: number,
- *   exit?: number, wall?: number, maxvmem?: string}} Task
+ *   exit?: number, wall?: number, maxvmem?: string, cpu?: number, slots?: number, why?: string}} Task
  * @typedef {{id: string, name: string, script: string, submitted: number,
  *   expected_s: number, start: number|null, expected_end: number, state: string,
  *   ntasks: number, tasks_running: number, tasks_queued: number,
  *   finished_at: number|null, fetched_at: number|null, hrt?: string, slots?: number,
  *   gpus?: number, summary?: string, description?: string, tasks?: Record<string, Task>,
  *   acct?: {ok: number, failed: number, stopped?: number, at: number}, acct_error?: string,
- *   cancelled_at?: number}} Job
+ *   usage?: Record<string, number|null>, advice?: string[], cancelled_at?: number}} Job
  * @typedef {{jobs: Record<string, Job>, last_auto_poll?: number,
  *   last_checked?: number|null, session_closed?: number|null}} JobRecord
  * @typedef {{queueSec: number, longMin: number}} Polling  QUEUE_POLL_SEC, LONG_POLL_MIN

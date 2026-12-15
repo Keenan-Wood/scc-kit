@@ -1,0 +1,43 @@
+==============================================================
+qname        general         
+hostname     scc-xx1.scc.bu.edu  
+group        lab             
+owner        me            
+project      lab             
+department   defaultdepartment   
+jobname      net_test            
+jobnumber    1001             
+taskid       undefined
+account      sge                 
+priority     0                   
+qsub_time    Tue Dec 15 11:21:56 2026
+start_time   Tue Dec 15 11:22:37 2026
+end_time     Tue Dec 15 11:22:52 2026
+granted_pe   NONE                
+slots        1                   
+failed       0    
+exit_status  0                   
+ru_wallclock 15           
+ru_utime     0.962        
+ru_stime     0.357        
+ru_maxrss    43776               
+ru_ixrss     0                   
+ru_ismrss    0                   
+ru_idrss     0                   
+ru_isrss     0                   
+ru_minflt    49812               
+ru_majflt    577                 
+ru_nswap     0                   
+ru_inblock   119312              
+ru_oublock   464                 
+ru_msgsnd    0                   
+ru_msgrcv    0                   
+ru_nsignals  0                   
+ru_nvcsw     5199                
+ru_nivcsw    66                  
+cpu          1.319        
+mem          0.041             
+io           0.034             
+iow          0.000             
+maxvmem      167.363M
+arid         undefined
