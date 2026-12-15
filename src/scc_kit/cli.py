@@ -363,6 +363,11 @@ def main(argv: list[str] | None = None) -> int:
         except (AttributeError, ValueError):
             pass
     ap = make_parser()
+    if argv and argv[0] == "config":
+        # Before 3.12, argparse can't fit flags between the optional positionals
+        # (`config set --user KEY VALUE`): put them first.
+        flags = ("--user", "--json")
+        argv = ["config", *[x for x in argv[1:] if x in flags], *[x for x in argv[1:] if x not in flags]]
     passthrough = {"pool", "_jobs", "task"}
     if argv and argv[0] in passthrough:
         if argv[0] == "task":

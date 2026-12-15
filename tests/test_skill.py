@@ -29,7 +29,7 @@ def test_frontmatter_follows_the_skills_rules():
     listing = fm["description"] + " " + fm.get("when_to_use", "")
     assert len(listing) <= 1536 and fm["description"].startswith("Prepare, check and explain batch jobs")
     assert "allowed-tools" not in fm          # the skill grants nothing: scc new/preview still ask
-    assert len((SKILL / "SKILL.md").read_text().splitlines()) < 500
+    assert len((SKILL / "SKILL.md").read_text(encoding="utf-8").splitlines()) < 500
     assert "Never run ssh" in body and "scc-guard.sh" in body
 
 
@@ -60,13 +60,13 @@ def test_examples_are_specs_scc_new_accepts(tmp_path, name, kind):
 
 def test_init_installs_updates_and_prunes_the_skill(proj, scc):
     dest = proj / ".claude" / "skills" / "scc-jobs"
-    assert f'scc-kit: "{__version__}"' in (dest / "SKILL.md").read_text()
+    assert f'scc-kit: "{__version__}"' in (dest / "SKILL.md").read_text(encoding="utf-8")
     assert (dest / "reference" / "gpu.md").is_file() and (dest / "examples" / "cpu_sweep.py").is_file()
     (dest / "reference" / "gpu.md").write_text("edited\n")              # kit-owned: restored
     (dest / "reference" / "retired.md").write_text("from an old kit\n")  # no longer shipped: removed
     r = scc(proj, "init", "--yes", "--extension", "no")
     assert "scc-jobs/: updated" in r.stdout.replace("  ", " ") or "updated" in r.stdout
-    assert (dest / "reference" / "gpu.md").read_text() != "edited\n"
+    assert (dest / "reference" / "gpu.md").read_text(encoding="utf-8") != "edited\n"
     assert not (dest / "reference" / "retired.md").exists()
     r = scc(proj, "init", "--yes", "--extension", "no")
     assert "0 change(s)" in r.stdout
@@ -83,5 +83,5 @@ def test_a_1_0_project_moves_from_scc_md_to_the_skill(proj, scc):
     assert "project files from scc-kit 1.0.0" in r.stdout, r.stdout     # older kit files noticed
     scc(proj, "init", "--yes", "--extension", "no")
     assert not (claude / "scc.md").exists() and (claude / "skills" / "scc-jobs" / "SKILL.md").is_file()
-    text = md.read_text()
+    text = md.read_text(encoding="utf-8")
     assert "scc-jobs" in text and ".claude/scc.md" not in text and text.count("## SCC batch jobs") == 1

@@ -8,13 +8,15 @@ from pathlib import Path
 import pytest
 
 HOOK = Path(__file__).resolve().parent.parent / "src" / "scc_kit" / "data" / "templates" / "scc-guard.sh"
-needs_bash = pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
+# By full path: on Windows, a bare "bash" finds System32's WSL launcher before Git Bash on PATH.
+BASH = shutil.which("bash")
+needs_bash = pytest.mark.skipif(not BASH, reason="needs bash")
 
 
 def guard(command, tool="Bash"):
     payload = json.dumps({"session_id": "s", "hook_event_name": "PreToolUse", "tool_name": tool,
                           "tool_input": {"command": command, "description": "ssh rsync scc submit"}})
-    return subprocess.run(["bash", str(HOOK)], input=payload, capture_output=True, text=True)
+    return subprocess.run([BASH, str(HOOK)], input=payload, capture_output=True, text=True, encoding="utf-8")
 
 
 BLOCKED = [
@@ -147,5 +149,5 @@ def test_allows(command):
 @needs_bash
 def test_other_tools_and_bad_input_pass():
     assert guard("ssh scc", tool="Read").returncode == 0
-    r = subprocess.run(["bash", str(HOOK)], input="not json", capture_output=True, text=True)
+    r = subprocess.run([BASH, str(HOOK)], input="not json", capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0
