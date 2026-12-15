@@ -50,9 +50,17 @@ def test_only_rules_for_me_and_my_project():
     assert c == [{"set": "c_queue_limits", "queues": ["c"], "limits": {"slots": "32"}}]      # the pes rule dropped
 
 
+def test_spaced_lists_keep_their_queues_and_odd_rules_are_dropped():
+    """A '{a, b}' list with spaces must not lose the rule's queues (read as 'every queue')."""
+    rules = [r for r in scc_info.parse_rqs(SRQS, "me", "lab") if r["set"] == "groupe_queue_limits"]
+    assert rules == [{"set": "groupe_queue_limits", "queues": ["groupe", "groupe-gpu"], "limits": {"slots": "0"}}]
+    snap = snapshot()
+    assert cluster.limit(snap, "slots", snap["shared_gpu_queues"]) == 16
+
+
 def test_names_never_leave_the_scc():
     out = json.dumps(snapshot())
-    for name in ("otheruser", "otherproj", "otherlab", "scc-x0", "groupa-gpu\"", "groupd", "@one-gpu"):
+    for name in ("otheruser", "seconduser", "otherproj", "otherlab", "scc-x0", "groupa-gpu\"", "groupd", "@one-gpu"):
         assert name not in out, name
 
 

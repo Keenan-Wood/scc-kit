@@ -21,6 +21,7 @@ import subprocess
 import sys
 import time
 
+FILTERS = ("users", "projects", "pes", "queues", "hosts")    # SGE resource quota filters
 # Used when no 'shared_gpu' quota rule names the shared GPU queues.
 SHARED_GPU_QUEUES = ["a40", "a100", "h200", "k40", "l40s", "p100", "rp6k", "v100"]
 
@@ -67,10 +68,12 @@ def parse_rqs(text, user, project):
             if " to " not in rest:
                 continue
             filt, res = rest.rsplit(" to ", 1)
+            # '{a, b}' lists may contain spaces: close them up so each filter is one word
+            filt = re.sub(r"\{[^}]*\}", lambda m: re.sub(r"\s+", "", m.group(0)), filt)
             toks = filt.split()
-            filters = {}
-            for i in range(0, len(toks) - 1, 2):
-                filters[toks[i]] = toks[i + 1]
+            if len(toks) % 2 or any(k not in FILTERS for k in toks[0::2]):
+                continue                               # can't read it reliably: leave it out
+            filters = dict(zip(toks[0::2], toks[1::2]))
             if "hosts" in filters or "pes" in filters:
                 continue                               # per-host or per-PE rules: not about you
             if not (_matches(filters.get("users"), user) and _matches(filters.get("projects"), project)):

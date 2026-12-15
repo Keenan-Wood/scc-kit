@@ -53,3 +53,11 @@
    limit        hosts {@one-gpu} to gpus=1
    limit        hosts {@four-gpu} to gpus=4
 }
+{
+   name         groupe_queue_limits
+   description  groupe queues: members only
+   enabled      TRUE
+   limit        users !{otheruser, seconduser, thirduser} queues groupe,groupe-gpu to slots=0
+   limit        users { otheruser , seconduser } queues { groupe-long, groupe-pub } to slots=0
+   limit        users {*} odd filter queues a40 to slots=0
+}
