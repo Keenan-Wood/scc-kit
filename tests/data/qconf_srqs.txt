@@ -1,0 +1,55 @@
+{
+   name         otherlab_queue_limits
+   description  special queue limit for otherlab project
+   enabled      TRUE
+   limit        projects otherlab queues lab-x,lab-x-gpu to slots=9
+}
+{
+   name         pub_gpu_queue_limits
+   description  public gpu queue limits
+   enabled      TRUE
+   limit        users {*} queues groupa-gpu-pub,groupb-pub, \
+   groupc-gpu-pub to gpus=4
+}
+{
+   name         max_slots_per_user
+   description  Maximum number of shared job slots allowed per user. Generated \
+   by a script -- DO NOT MODIFY BY HAND.
+   enabled      TRUE
+   limit        users {otheruser} projects otherproj queues a40,a100,b,c, \
+   groupa-gpu-pub to slots=0
+   limit        users {*} projects otherproj2 queues a40,a100,b,c to slots=0
+   limit        users {*} queues a40,a100,b,c,groupa-gpu-pub to slots=1040
+}
+{
+   name         c_queue_limits
+   description  NONE
+   enabled      TRUE
+   limit        pes !* queues c to slots=0
+   limit        users {*} queues c to slots=32
+}
+{
+   name         shared_gpu_queue_limits
+   description  shared gpu queue limits
+   enabled      TRUE
+   limit        users {*} queues a40,a100,h200,k40,l40s,p100,rp6k,v100 to gpus=2
+}
+{
+   name         shared_gpu_queue_limits_2
+   description  shared gpu queue limits 2
+   enabled      TRUE
+   limit        users {*} queues a40,a100,h200,l40s,rp6k to slots=16
+}
+{
+   name         lab_limits
+   description  NONE
+   enabled      TRUE
+   limit        projects lab queues lab-q to slots=64
+}
+{
+   name         gpus_per_host
+   description  NONE
+   enabled      TRUE
+   limit        hosts {@one-gpu} to gpus=1
+   limit        hosts {@four-gpu} to gpus=4
+}

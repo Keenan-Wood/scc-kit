@@ -251,6 +251,7 @@ VS Code's own settings for the extension (**Settings → SCC Jobs**):
 | `scc submit JOB` | check, confirm, upload, qsub (`JOB` may be a spec) | SCC: Submit Job Script (Ctrl+Alt+S) |
 | `scc session` | log in (password + Duo); also catches up after sleep | SCC: Open Session |
 | `scc queue` | check the queue now; record and fetch finished jobs | SCC: Refresh Queue (Ctrl+Alt+Q) |
+| `scc cluster` | refresh your SCC limits and GPU totals (also at most daily when a session opens) | |
 | `scc fetch` | copy `results/` and `logs/` back | SCC: Fetch Results |
 | `scc cancel ID` | qdel a job of this project | SCC: Cancel Job… |
 | `scc status` | the local job record (no SCC contact) | SCC: Job Status |
@@ -307,6 +308,11 @@ Request GPUs only when the code uses them, in whole GPUs: `-l gpus=N` (`gpus=` i
 - **More than 2 GPUs:** a job needing that runs only on idle buy-in nodes.
 - **Cores:** a separate rule caps each user at 16 cores in the a40/a100/h200/l40s/rp6k queues. 8 cores per GPU keeps 2 GPUs within it.
 - **Checking:** `qquota -u $USER` shows your usage while jobs run.
+
+**Your limits and the GPUs, from the SCC (`scc cluster`).** The kit keeps a snapshot of the SCC facts its checks need, refreshed by `scc cluster` and, at most once a day, when a session opens:
+- **Your limits:** the quota rules (`qconf -srqs`) that apply to every user, to you or to your project, e.g. 2 GPUs and 16 cores at once in the shared GPU queues. `scc doctor` compares them with `limits.shared_gpus` and `limits.max_cores_per_gpu` and gives the `scc config set` command if they differ.
+- **GPUs:** `qgpus -v` totals per model, compute capability and memory, split into shared, buy-in (usable only when idle) and not usable. The job check then says which GPUs match a request and how many are free, e.g. ` GPUs on the SCC matching gpu_c >= 8.0: 10 shared (A100 80G, A40 48G, H200 144G; 1 free), 12 on buy-in nodes when idle (7 free)`, and warns when no GPU matches or only buy-in GPUs do.
+- **What leaves the SCC:** the reduction happens on the login node, so other users' names and projects, hostnames and buy-in group queues never reach your computer. The snapshot lives in your user cache (`~/.cache/scc-kit/cluster.json`), not in a project, and `.scc/status.txt` gets one `SCC:` line (your limits and free shared GPUs). Nothing about other users' jobs is read.
 
 **CUDA:** uv CUDA wheels (torch) bring their own runtime; `module load cuda` only for nvcc or toolkit libraries. **`scc new --example gpu_test`** checks GPU access:
 - `CUDA_VISIBLE_DEVICES`, `nvidia-smi`, a small CUDA program, and a sum of 1..100 on the GPU;

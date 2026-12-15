@@ -3,7 +3,7 @@
 This repo is the `scc-kit` package (the `scc` command) and the SCC Jobs VS Code extension. The README covers users; this file covers working on the kit.
 
 ## Safety
-- Never run ssh, scp, sftp, rsync to a remote, qsub or qdel, and never run the `scc` commands that contact the SCC or change a job record (`submit`, `session`, `queue`, `fetch`, `cancel`, `watch`, `keepalive`, `task` with any of these). Not through `python -m scc_kit`, `uvx` or `wsl` either. Real submits are mine.
+- Never run ssh, scp, sftp, rsync to a remote, qsub or qdel, and never run the `scc` commands that contact the SCC or change a job record (`submit`, `session`, `queue`, `fetch`, `cancel`, `watch`, `keepalive`, `cluster`, `task` with any of these). Not through `python -m scc_kit`, `uvx` or `wsl` either. Real submits are mine.
 - Tests use scratch projects and a stub `scc` (`vscode/test/stub-scc`); keep it that way.
 - Don't write to the real `~/.config/scc/config.toml` in tests: set `SCC_USER_CONFIG` (and `XDG_CACHE_HOME`) to scratch paths.
 
@@ -13,6 +13,7 @@ This repo is the `scc-kit` package (the `scc` command) and the SCC Jobs VS Code 
   - `config.py`: layered TOML settings;
   - `init.py`: `scc init` and migrating old projects;
   - `jobgen.py`: `Job` specs, planning by the rules, rendering, pilots, the wizard;
+  - `scc_info.py`: runs on the SCC login node (piped over ssh by `scc cluster`); reduces `qconf -srqs` and `qgpus -v` there to your own limits and per-model GPU totals. Python 3.6 syntax, stdlib only. `cluster.py` keeps the snapshot locally and uses it;
   - `envplan.py`: predicts from `uv.lock` whether the SCC env installs on the login node or needs the build job (`scc-env`);
   - `newjob.py`: `scc new`;
   - `jobs.py`: the job record and watcher;

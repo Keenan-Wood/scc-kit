@@ -14,13 +14,15 @@
       "Bash(scc watch:*)",
       "Bash(scc task:*)",
       "Bash(scc keepalive:*)",
+      "Bash(scc cluster:*)",
       "Bash(python3 -m scc_kit submit:*)",
       "Bash(python3 -m scc_kit session:*)",
       "Bash(python3 -m scc_kit queue:*)",
       "Bash(python3 -m scc_kit fetch:*)",
       "Bash(python3 -m scc_kit cancel:*)",
       "Bash(python3 -m scc_kit watch:*)",
-      "Bash(python3 -m scc_kit keepalive:*)"
+      "Bash(python3 -m scc_kit keepalive:*)",
+      "Bash(python3 -m scc_kit cluster:*)"
     ]
   }
 }

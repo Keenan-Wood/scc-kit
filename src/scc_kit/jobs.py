@@ -737,6 +737,14 @@ def _print_status(st):
             for tip in j.get("advice") or []:
                 print(f"{'':>11}-> {tip}")
 
+    try:
+        from . import cluster
+        line = cluster.status_line(cluster.load())
+    except Exception:                       # noqa: BLE001 (status must never fail over this)
+        line = ""
+    if line:
+        print(f"\nSCC: {line}")
+
     if watcher_running():
         due, why = next_poll(st, now)
         when = fmt_t(due) + f" ({rel(due, now)}; {POLL_REASONS[why]})" if due else "-"

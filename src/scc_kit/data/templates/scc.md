@@ -1,7 +1,7 @@
 <!-- scc-kit @@VERSION@@: written by `scc init` and replaced on upgrades; don't edit (settings: `scc config`) -->
 # SCC batch jobs: the kit's capabilities, guidelines and rules
 
-I submit all cluster jobs myself. Your job is to prepare them. Never run ssh, scp, sftp, rsync, qsub, qdel, or the `scc` commands that contact the SCC or change the job record: `scc submit`, `session`, `queue`, `fetch`, `cancel`, `watch`, `task`, `keepalive`, `init`, `extension`, `config set`, `config edit` (nor through `python -m scc_kit`, `uvx` or `wsl`). If a job looks obsolete, tell me its ID and I'll cancel it.
+I submit all cluster jobs myself. Your job is to prepare them. Never run ssh, scp, sftp, rsync, qsub, qdel, or the `scc` commands that contact the SCC or change the job record: `scc submit`, `session`, `queue`, `fetch`, `cancel`, `watch`, `task`, `keepalive`, `cluster`, `init`, `extension`, `config set`, `config edit` (nor through `python -m scc_kit`, `uvx` or `wsl`). If a job looks obsolete, tell me its ID and I'll cancel it.
 
 Current settings (`scc config` shows them all, with where each comes from): project `@@PROJECT@@`, h_rt at most @@MAX_HRT@@, -tc at most @@MAX_TC@@ with -tc × cores ≤ @@MAX_CORES@@, at most @@MAX_GPUS@@ GPUs (@@SHARED@@ at once in the shared queues), at most @@CPG@@ cores per GPU, @@BUYIN@@.
 
@@ -70,6 +70,7 @@ Current settings (`scc config` shows them all, with where each comes from): proj
 - Results come back to `results/` and `logs/` when I fetch, or automatically when the watcher sees a job leave the queue.
 
 ## Right-sizing from finished jobs
+- The `SCC:` line of `.scc/status.txt` (and `scc doctor`) gives my real limits and the free shared GPUs from the last cluster snapshot; the job check (`scc preview`) says which GPUs match a request. Use them for `-tc`, GPU counts and `gpu_c`; if the snapshot is old or missing, ask me to run `scc cluster`.
 - After a job finishes, `.scc/status.txt` and `.scc/jobs.json` show what it used: per task `wall`, `cpu`, `slots`, `vmem`/`rss` (bytes), `qsub`/`start` (queue wait) and `why` for failures; per job `usage` and `advice`. Use them when writing the next job of the same kind: h_rt from the longest task (1.5x + 15 min), cores from `cpu / wall`, memory from the peak, and say which numbers you based it on.
 
 ## Handing a job over

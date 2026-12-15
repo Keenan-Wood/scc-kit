@@ -155,6 +155,7 @@ upload_preview() { # what submit would upload: local rsync dry run, no SCC conta
 # and the cores-per-GPU cap are the kit's (BU states none): GPU nodes have 4 GPUs and ~32 cores.
 check_gpus() { # uses gpus gpu_c gpu_type gpu_mem slots t tc hrt script; sets errs=1 on problems
   local maxg=${MAX_GPUS:-4} sharedg=${SHARED_GPUS:-2} cpg=${MAX_CORES_PER_GPU:-8} n k
+  GPU_SNAPSHOT=()
   if [[ -z $gpus ]]; then
     if [[ -n $gpu_c$gpu_type$gpu_mem ]]; then
       echo "✗ gpu_c/gpu_type/gpu_memory given without '-l gpus=N': no GPU would be assigned"; errs=1
@@ -199,6 +200,12 @@ check_gpus() { # uses gpus gpu_c gpu_type gpu_mem slots t tc hrt script; sets er
   elif [[ -z $gpu_c ]]; then
     warn "gpu_type without gpu_c: RCS recommends '-l gpu_c=X.Y' so the job can also run on newer GPUs"
   fi
+  # Against the cluster snapshot (scc cluster; local file, no SCC contact): which GPUs match,
+  # how many are free. Warnings now; the ' GPUs on the SCC' line goes in the summary.
+  local line
+  while IFS= read -r line; do
+    if [[ $line == '! '* ]]; then echo "$line"; else GPU_SNAPSHOT+=("$line"); fi
+  done < <("$SCC_PY" -m scc_kit.cluster gpu-check "$n" "$gpu_c" "$gpu_type" "$gpu_mem" 2>/dev/null || true)
   return 0
 }
 
@@ -337,6 +344,7 @@ prepare_job() {
       else echo " GPUs $gpus per task → ≤ $((tc * gpus)) at once ($gsel)"; fi
     elif [[ -n $t ]]; then echo " GPUs $gpus per task ($gsel)"
     else echo " GPUs $gpus ($gsel)$([[ $gpus =~ ^[0-9]+$ ]] && ((gpus > sharedg)) && echo ', idle buy-in nodes only')"; fi
+    for line in "${GPU_SNAPSHOT[@]}"; do echo "$line"; done
   fi
   grep -E '^#\s*(SUMMARY|EST)' "$script" | sed 's/^#\s*/ /' || true
   if [[ -n ${POOL_POINTS:-} ]]; then printf '%s' "$POOL_POINTS"; fi

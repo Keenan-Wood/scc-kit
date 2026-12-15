@@ -14,7 +14,7 @@ from . import __version__, config
 
 PKG = Path(__file__).resolve().parent
 ENGINE = PKG / "data" / "engine"
-REMOTE_NEEDED = {"submit", "session", "queue", "fetch", "cancel"}
+REMOTE_NEEDED = {"submit", "session", "queue", "fetch", "cancel", "cluster"}
 
 USAGE = """\
 scc COMMAND [...]          (scc COMMAND --help for details)
@@ -35,6 +35,8 @@ follow      status           the local job record (no SCC contact)
             dashboard        write .scc/dashboard.html (--open to show it)
             watch            the polling loop (--start: in the background)
             pool             worker-pool progress and checks (status, check)
+            cluster          refresh your SCC limits and GPU totals (used by the checks;
+                             also at most daily when a session opens)
 """
 
 
@@ -132,7 +134,7 @@ def open_project(need_remote: bool = False, need_project: bool = False, quiet: b
 
 # ---------------------------------------------------------------- commands
 def cmd_engine(a: argparse.Namespace) -> int:
-    proj = open_project(need_remote=a.cmd in REMOTE_NEEDED, need_project=a.cmd in ("submit", "preview"))
+    proj = open_project(need_remote=a.cmd in REMOTE_NEEDED, need_project=a.cmd in ("submit", "preview", "cluster"))
     if a.cmd == "preview":
         return proj.engine("scc-preview", _job_script(proj, a.job))
     if a.cmd == "submit":
@@ -190,7 +192,7 @@ def cmd_task(a: argparse.Namespace, extra: list[str]) -> int:
     rest = extra[1:] if extra[:1] == ["--"] else extra
     if not rest:
         return err("usage: scc task [--pause] [--nolog] NAME -- SUBCOMMAND [ARGS]", 2)
-    if rest[0] in ("submit", "session", "queue", "fetch", "cancel", "keepalive"):
+    if rest[0] in ("submit", "session", "queue", "fetch", "cancel", "keepalive", "cluster"):
         proj.env["SCC_KIT_STAGE"] = str(stage_dir())
     return subprocess.call(["bash", str(ENGINE / "scc-task"), *flags, a.name, "--",
                             sys.executable, "-m", "scc_kit", *rest], env=proj.env, cwd=proj.root)
@@ -320,6 +322,7 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument("--precheck", action="store_true", help="only the check; save its key points for VS Code")
     for name in ("session", "queue", "fetch"):
         sub.add_parser(name)
+    sub.add_parser("cluster", help="refresh your SCC limits and GPU totals (contacts the SCC)")
     p = sub.add_parser("cancel")
     p.add_argument("id")
     p.add_argument("--yes", action="store_true")
@@ -365,7 +368,7 @@ def main(argv: list[str] | None = None) -> int:
         print(USAGE)
         return 0
     try:
-        if a.cmd in ("preview", "submit", "session", "queue", "fetch", "cancel"):
+        if a.cmd in ("preview", "submit", "session", "queue", "fetch", "cancel", "cluster"):
             return cmd_engine(a)
         if a.cmd in ("status", "dashboard", "watch", "_jobs"):
             return cmd_jobs(a, extra)

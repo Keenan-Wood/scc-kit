@@ -27,6 +27,7 @@
       "Bash(scc watch:*)",
       "Bash(scc task:*)",
       "Bash(scc keepalive:*)",
+      "Bash(scc cluster:*)",
       "Bash(scc _jobs:*)",
       "Bash(scc init:*)",
       "Bash(scc extension:*)",

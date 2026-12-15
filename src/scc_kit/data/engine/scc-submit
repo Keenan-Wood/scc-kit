@@ -14,6 +14,7 @@
 #   scc-submit --session                  # open the SSH session (password + Duo); with
 #                                         # active jobs also refresh them and start the watcher
 #   scc-submit --keepalive                # hold WSL open (VS Code starts it for Windows windows)
+#   scc-submit --cluster                  # refresh the cluster snapshot: your limits, GPU totals
 set -euo pipefail
 : "${SCC_ROOT:?run this through the scc command}" "${SCC_ENGINE:?}" "${SCC_PY:?}"
 cd "$SCC_ROOT"
@@ -46,6 +47,16 @@ keepalive() { # keep WSL running while the SSH session or the polling loop needs
     sleep "$tick"
   done
   echo "[$(date '+%F %T')] keepalive exiting: no SSH session or watcher left" >> .scc/keepalive.log
+}
+
+refresh_cluster() { # force|stale: your quota rules and GPU totals, reduced on the login node
+  # by scc_info.py (no other users' names, no hostnames) and kept in your user cache.
+  if [[ ${1:-} != force ]] && ! "$SCC_PY" -m scc_kit.cluster stale; then return 0; fi
+  if ! "$SCC_PY" -m scc_kit.cluster remote-script \
+      | ssh "${SSH_OPTS[@]}" "$SCC_HOST" "python3 - $(printf %q "$PROJECT")" \
+      | "$SCC_PY" -m scc_kit.cluster save; then
+    warn "couldn't refresh the cluster snapshot (your limits, GPU totals); the checks use the last one"
+  fi
 }
 
 queue_check() { # qstat; update the job record; record qacct and fetch for jobs that left
@@ -103,6 +114,11 @@ case "${1:-}" in
       queue_check
       if "${JOBS[@]}" active >/dev/null; then "${JOBS[@]}" start; fi
     fi
+    refresh_cluster stale > /dev/null      # at most once a day
+    exit;;
+  --cluster)
+    scc_session_ok
+    refresh_cluster force
     exit;;
   --queue)
     # Also updates the local job record (.scc/jobs.json) and fetches if a tracked job has

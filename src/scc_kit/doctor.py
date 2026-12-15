@@ -72,6 +72,33 @@ def run() -> int:
             warn(f"Host {cfg['host']} lacks {', '.join(keep)} (a dropped connection can hang ~15 min)",
                  "add ServerAliveInterval 60, ServerAliveCountMax 3, ConnectTimeout 20")
 
+    from . import cluster
+    print("SCC limits (cluster snapshot)")
+    snap = cluster.load()
+    if snap is None:
+        warn("no cluster snapshot yet", "scc cluster (or open a session): your quota rules and GPU totals")
+    else:
+        age = f"snapshot {cluster.when(snap)}" + (", over a day old: scc cluster refreshes it" if cluster.stale(snap) else "")
+        lim = cluster.my_limits(snap)
+        if lim["shared_gpus"] is None:
+            warn(f"no shared-GPU quota rule found ({age})")
+        elif lim["shared_gpus"] != cfg["limits.shared_gpus"]:
+            warn(f"the SCC allows {lim['shared_gpus']} GPUs at once in the shared queues, limits.shared_gpus says "
+                 f"{cfg['limits.shared_gpus']} ({age})", f"scc config set --user limits.shared_gpus {lim['shared_gpus']}")
+        else:
+            ok(f"{lim['shared_gpus']} GPUs at once in the shared queues, as limits.shared_gpus ({age})")
+        cores = lim["gpu_queue_cores"]
+        if cores is not None and lim["shared_gpus"]:
+            per = cores // lim["shared_gpus"]
+            if per < cfg["limits.max_cores_per_gpu"]:
+                warn(f"the shared GPU queues allow {cores} cores at once ({per} per GPU at {lim['shared_gpus']} GPUs); "
+                     f"limits.max_cores_per_gpu is {cfg['limits.max_cores_per_gpu']}",
+                     f"scc config set --user limits.max_cores_per_gpu {per}")
+            else:
+                ok(f"{cores} cores at once in the shared GPU queues: {per} per GPU covers limits.max_cores_per_gpu")
+        for e in snap.get("errors", []):
+            warn(f"snapshot: {e}")
+
     print("this project")
     if root is None:
         warn("no SCC project in this folder or above", "scc init")

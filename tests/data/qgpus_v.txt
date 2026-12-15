@@ -1,0 +1,11 @@
+host      gpu_type  gpu_c  gpu_mem  cpu_   cpu_    gpu_   gpu_    gpu_   queue_list                    
+                                    total  in_use  total  in_use  avail                                
+--------  --------  -----  -------  -----  ------  -----  ------  -----  ------------------------------
+scc-x01   A100      8.0    40G      32     20      4      4       0      groupa-gpu-pub,groupa-gpu
+scc-x02   A100      8.0    80G      32     32      4      4       0      a100                          
+scc-x03   A100      8.0    80G      32     4       2      1       1      groupb-pub,groupb
+scc-x04   A40       8.6    48G      32     28      4      4       0      a40                           
+scc-x05   A40       8.6    48G      32     0       6      0       6      groupc-gpu-pub,groupc-gpu
+scc-x06   A6000     8.6    48G      32     18      3      2       1      groupd                        
+scc-x07   H200      9.0    144G     32     20      2      1       1      h200                          
+scc-x08   V100      7.0    16G      28     0       2      0       2      v100                          
