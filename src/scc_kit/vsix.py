@@ -28,13 +28,16 @@ CONTENT_TYPES = """<?xml version="1.0" encoding="utf-8"?>
   <Default Extension=".json" ContentType="application/json"/>
   <Default Extension=".js" ContentType="application/javascript"/>
   <Default Extension=".md" ContentType="text/markdown"/>
+  <Default Extension=".txt" ContentType="text/plain"/>
   <Default Extension=".vsixmanifest" ContentType="text/xml"/>
 </Types>
 """
 
 
-def _manifest(pkg: dict) -> str:
+def _manifest(pkg: dict, license: bool = False) -> str:
     a = lambda s: quoteattr(str(s))           # noqa: E731
+    lic = ('\n    <Asset Type="Microsoft.VisualStudio.Services.Content.License" Path="extension/LICENSE.txt" Addressable="true"/>'
+           if license else "")
     return f"""<?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
@@ -53,7 +56,7 @@ def _manifest(pkg: dict) -> str:
   <Dependencies/>
   <Assets>
     <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true"/>
-    <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true"/>
+    <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true"/>{lic}
   </Assets>
 </PackageManifest>
 """
@@ -63,10 +66,13 @@ def build(src: Path, out: Path, version: str) -> Path:
     """Zip the extension in `src` into the .vsix file `out`, with package.json's version set."""
     pkg = json.loads((src / "package.json").read_text(encoding="utf-8"))
     pkg["version"] = version
+    lic = src.parent / "LICENSE"                    # the repository's license, next to vscode/
     out.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("[Content_Types].xml", CONTENT_TYPES)
-        z.writestr("extension.vsixmanifest", _manifest(pkg))
+        z.writestr("extension.vsixmanifest", _manifest(pkg, lic.is_file()))
+        if lic.is_file():
+            z.write(lic, "extension/LICENSE.txt")
         z.writestr("extension/package.json", json.dumps(pkg, indent=2) + "\n")
         for name in INCLUDE[1:]:
             p = src / name

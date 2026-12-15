@@ -4,8 +4,16 @@
   "description": "Make, submit and follow BU SCC batch jobs from VS Code: the front end of the scc command (scc-kit).",
   "version": "1.0.0",
   "publisher": "local",
-  "license": "UNLICENSED",
-  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Keenan-Wood/scc-kit.git",
+    "directory": "vscode"
+  },
+  "bugs": {
+    "url": "https://github.com/Keenan-Wood/scc-kit/issues"
+  },
+  "homepage": "https://github.com/Keenan-Wood/scc-kit#readme",
   "engines": {
     "vscode": "^1.90.0"
   },

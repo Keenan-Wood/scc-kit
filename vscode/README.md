@@ -46,3 +46,7 @@ scc extension install
 ```
 
 Then reload open VS Code windows. After `uv tool upgrade scc-kit`, run it again (VS Code also offers to when the versions differ).
+
+## About
+
+An independent tool, not made or endorsed by Boston University or BU Research Computing Services. Source, issues and the MIT license: https://github.com/Keenan-Wood/scc-kit

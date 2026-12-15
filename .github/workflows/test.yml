@@ -1,0 +1,29 @@
+# On every push and pull request: the pytest suite and the extension's unit tests.
+# Nothing here contacts the SCC; the tests use scratch projects and stubs.
+name: test
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Tools the engine tests need
+        run: sudo apt-get install -y rsync
+      - name: pytest
+        run: uv run --group dev python -m pytest -q
+      - name: Extension unit tests
+        run: node vscode/test/model.test.js
+      - name: Build the wheel and the VSIX
+        run: |
+          uv build
+          PYTHONPATH=src python3 -m scc_kit extension build --out dist

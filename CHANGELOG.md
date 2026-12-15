@@ -40,6 +40,7 @@ The kit becomes an installable package, `scc-kit`, with the `scc` command (insta
 - **`scc cluster`: your real limits and the GPUs.** A snapshot of the quota rules that apply to you (`qconf -srqs`) and per-model GPU totals (`qgpus -v`), reduced on the login node so no other users' names, hostnames or group queues leave the SCC; refreshed at most daily when a session opens. The GPU check says which GPUs match a request and how many are free, and warns when none or only buy-in GPUs do; `scc doctor` compares your limits with the kit's settings.
 - **Lighter polling:** a job waiting to start is checked every minute for its first 10 minutes, then every 5 minutes.
 - **README:** data rules for the SCC, and where to get help from BU Research Computing.
+- **Public, under the MIT license.** The README says the kit is independent of BU Research Computing, and where its own issues go; the wheel and the VSIX carry the license; tests run on GitHub for every push and pull request.
 
 ## 0.6 and earlier
 

@@ -9,7 +9,7 @@
 
 Each job is checked first, and nothing is uploaded or submitted until you confirm it. Claude Code can prepare jobs for you, but it can't submit them.
 
-The kit follows BU Research Computing's published rules for the SCC; for anything about the cluster itself (accounts, projects, quotas, software, policies), see [Help from BU Research Computing](#help-from-bu-research-computing).
+scc-kit is an independent tool: it isn't made, supported or endorsed by Boston University or BU Research Computing Services. It follows their published rules for the SCC; for anything about the cluster itself (accounts, projects, quotas, software, policies), see [Help from BU Research Computing](#help-from-bu-research-computing).
 
 - [Install (once per computer)](#install-once-per-computer)
 - [Set up a project](#set-up-a-project)
@@ -21,7 +21,7 @@ The kit follows BU Research Computing's published rules for the SCC; for anythin
 - [Data on the SCC](#data-on-the-scc), [Uploads](#uploads-and-sccignore), [Python environments](#python-environments)
 - [Following jobs](#following-jobs), [After sleep or a restart](#after-sleep-or-a-restart), [Cancelling](#cancelling-a-job)
 - [Claude Code](#claude-code), [Upgrading](#upgrading), [Migrating from scc-install](#migrating-from-scc-install)
-- [Help from BU Research Computing](#help-from-bu-research-computing), [Developing the kit](#developing-the-kit)
+- [Help from BU Research Computing](#help-from-bu-research-computing), [Developing the kit](#developing-the-kit), [License](#license)
 
 ## Install (once per computer)
 
@@ -536,6 +536,8 @@ The kit only prepares, submits and follows jobs. For the SCC itself (accounts an
 - [Tutorial videos and guides](https://www.bu.edu/tech/support/research/training-consulting/rcs-tutorial-videos-and-third-party-tutorials/): RCS tutorials and recommended third-party ones, from Linux basics to batch jobs.
 - **Email** [help@scc.bu.edu](mailto:help@scc.bu.edu) for questions and problems with the cluster. Include the job ID and the log (`logs/`) when a job is involved.
 
+Problems with the kit itself (the `scc` command or the extension) go to this repository's [issues](https://github.com/Keenan-Wood/scc-kit/issues), not to Research Computing.
+
 ## Developing the kit
 
 ```
@@ -550,6 +552,11 @@ hatch_build.py     packages vscode/ into the wheel as scc_kit/data/scc-jobs.vsix
   - `uv run --group dev python -m pytest`;
   - `node vscode/test/model.test.js`;
   - the VS Code integration test: see the header of `vscode/test/integration.js`.
+- **Continuous integration:** the test workflow runs pytest and the extension's unit tests on every push and pull request.
 - **Building:** `uv build`.
 - **Releasing:** set `__version__` in `src/scc_kit/__init__.py`, add a CHANGELOG entry, tag `vX.Y.Z` and push; the release workflow attaches the wheel and the VSIX to the release.
 - **The install URL** (`git+https://github.com/Keenan-Wood/scc-kit`) is set in `INSTALL_SOURCE` (`src/scc_kit/__init__.py`) and in the extension's `scc.installSource` default.
+
+## License
+
+[MIT](LICENSE).
