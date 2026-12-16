@@ -51,13 +51,14 @@ test('no heartbeat at all: not running', () => {
 // The footer's polling text (waitPolls), from the page's own helpers
 const helpers = ['dur', 'every', 'waitPolls'].map(source).join('');
 const pad = (page.match(/\nconst pad = [^\n]*\n/) || [''])[0];
-const waitPolls = (/** @type {object} */ P) => new Function('P', `${pad}${helpers}; return waitPolls();`)(P);
+const waitPolls = (/** @type {object} */ P, gpu = true) => new Function('P', 'gpu', `${pad}${helpers}; return waitPolls(gpu);`)(P, gpu);
 test('the footer follows polling.queue_sec', () => {
+  assert.strictEqual(waitPolls({ queue_s: 1800, min_s: 300, fast_s: 600 }, false), '30 min while a job waits to start');   // no GPU jobs
   assert.strictEqual(waitPolls({ queue_s: 60, min_s: 300, fast_s: 600 }),
-    'minute while a job waits to start (every 5 min after 10 min)');
-  assert.strictEqual(waitPolls({ queue_s: 1800, min_s: 300, fast_s: 600 }), '30 min while a job waits to start');
+    'minute while a job waits to start (every 5 min after 10 min), less often if your running jobs hold the GPUs it needs');
+  assert.strictEqual(waitPolls({ queue_s: 1800, min_s: 300, fast_s: 600 }), '30 min while a job waits to start, less often if your running jobs hold the GPUs it needs');
   assert.strictEqual(waitPolls({ queue_s: 90, min_s: 300, fast_s: 600 }),
-    '1m 30s while a job waits to start (every 5 min after 10 min)');
+    '1m 30s while a job waits to start (every 5 min after 10 min), less often if your running jobs hold the GPUs it needs');
 });
 
 console.log(failed ? `${failed} failed` : 'all passed');

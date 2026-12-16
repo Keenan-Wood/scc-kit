@@ -99,7 +99,7 @@ macOS 15 and later on Apple Silicon is tested in CI; Intel Macs should work but 
 
 3. **The scc command and the extension,** from a GitHub release (the newest is on the [Releases](https://github.com/Keenan-Wood/scc-kit/releases) page):
    ```bash
-   uv tool install https://github.com/Keenan-Wood/scc-kit/releases/download/v1.3.0/scc_kit-1.3.0-py3-none-any.whl
+   uv tool install https://github.com/Keenan-Wood/scc-kit/releases/download/v1.3.1/scc_kit-1.3.1-py3-none-any.whl
    scc extension install          # the matching SCC Jobs extension, into VS Code
    scc doctor                     # checks the tools, the SSH block and the rest
    ```
@@ -514,6 +514,7 @@ Uploaded files can't be written by your group or others on the SCC (`--chmod=go-
 - **Expected time:** from the `# EXPECT:` line, or derived from h_rt.
 - **Polling rates:** the watcher checks the queue (`scc queue`) at whichever rate comes first:
   - every minute while a job waits to start (`polling.queue_sec`), for its first 10 minutes; after that every 5 minutes (or `polling.queue_sec`, if it's longer), so jobs that wait hours for a GPU don't keep querying the scheduler;
+  - not at that rate for a GPU job that is unlikely to start before one of your running jobs ends: its GPUs and those your running jobs hold exceed your share of the shared GPU queues (`limits.shared_gpus`), so only idle buy-in GPUs could take it sooner. Once the watcher has seen it in the queue, the rates below apply, which include every 5 minutes from shortly before the running job's expected end. With the long poll off (`polling.long_min = 0`) it is still checked every 15 minutes. Buy-in jobs (`-l buyin`), jobs asking for more GPUs than the share, and tasks on a group's own buy-in queues aren't counted;
   - every 5 minutes from 4 minutes before an expected end;
   - every 15 minutes otherwise (`polling.long_min`).
 

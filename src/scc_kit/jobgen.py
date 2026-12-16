@@ -59,7 +59,8 @@ if len(a) > n:
         s = idle(); time.sleep(0.5); e = idle()
     except OSError:
         s = e = {}
-    o = (int(os.environ.get("SGE_TASK_ID", "1")) - 1) * n % len(a)
+    t = os.environ.get("SGE_TASK_ID", "")   # "undefined" in a single (non-array) job
+    o = ((int(t) if t.isdigit() else 1) - 1) * n % len(a)
     d = {c: e.get(c, 0) - s.get(c, 0) for c in a}
     q = max(list(d.values()) + [1])
     # cores at least 90% as idle as the idlest count as equally idle, so tasks that start
@@ -590,7 +591,8 @@ def render(job: Job, plan: Plan, cfg, spec: str) -> tuple[str, str, str]:
         *PIN_CORES_PY.split("\n"),
         "')",
         "[[ -n $CORES ]] || { echo \"could not choose cores\"; exit 1; }",
-        f"echo \"{name} task ${{SGE_TASK_ID:-1}} on $HOSTNAME: cores $CORES, $(date)\"",
+        # a single job has no task number (Grid Engine sets SGE_TASK_ID=undefined there)
+        f"echo \"{name}{' task $SGE_TASK_ID' if multi else ''} on $HOSTNAME: cores $CORES, $(date)\"",
     ]
     if plan.kind != "pool":       # pools set it per unit; here: h_rt from now, less a margin (C2-13)
         margin = min(600, plan.hrt_s // 5)

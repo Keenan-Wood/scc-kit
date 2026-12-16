@@ -192,9 +192,33 @@ test('polling: every minute while a job starts waiting, 5 min after 10 min or ne
   assert.match(tip, /watcher running · next poll .* · often while a job waits to start/);
 });
 
-test('parsePolling reads QUEUE_POLL_SEC and LONG_POLL_MIN, with defaults', () => {
-  assert.deepEqual(model.parsePolling('QUEUE_POLL_SEC=90\nLONG_POLL_MIN=0  # off\n'), { queueSec: 90, longMin: 0 });
-  assert.deepEqual(model.parsePolling('# nothing\nMIDRUN_POLL_MIN=30\n'), { queueSec: 60, longMin: 15 });
+test('parsePolling reads QUEUE_POLL_SEC, LONG_POLL_MIN and SHARED_GPUS, with defaults', () => {
+  assert.deepEqual(model.parsePolling('QUEUE_POLL_SEC=90\nLONG_POLL_MIN=0  # off\nSHARED_GPUS=4\n'),
+    { queueSec: 90, longMin: 0, sharedGpus: 4 });
+  assert.deepEqual(model.parsePolling('# nothing\nMIDRUN_POLL_MIN=30\n'), { queueSec: 60, longMin: 15, sharedGpus: 2 });
+});
+
+test('a waiting GPU job held back by your running ones: the long rate, and their ends', () => {
+  const p = { queueSec: 60, longMin: 15, sharedGpus: 2 };
+  const running = job('1', { state: 'r', gpus: 2, buyin: false, tasks_running: 1, start: NOW - 600, expected_end: NOW + 7200 });
+  const waits = job('2', { state: 'qw', gpus: 1, buyin: false, submitted: NOW - 3600, expected_end: NOW + 10800 });
+  const rec = (/** @type {any[]} */ ...jobs) => ({ jobs: Object.fromEntries(jobs.map(j => [j.id, j])), last_auto_poll: NOW });
+  assert.equal(model.nextPoll(rec(running, waits), p, NOW).pollReason, 'long');          // 2 held + 1 > 2
+  const off = model.nextPoll(rec(running, waits), { ...p, longMin: 0 }, NOW);              // long poll off: every 15 min
+  assert.equal(off.pollReason, 'long'); assert.equal(off.nextDue, NOW + 900);
+  assert.equal(model.nextPoll(rec({ ...running, gpus: 1 }, waits), p, NOW).pollReason, 'queue');   // 1 + 1 fits
+  assert.equal(model.nextPoll(rec(running, { ...waits, buyin: true }), p, NOW).pollReason, 'queue');   // buy-in
+  assert.equal(model.nextPoll(rec(running, { ...waits, gpus: 0 }), p, NOW).pollReason, 'queue');       // no GPU
+  assert.equal(model.nextPoll(rec(running, waits), { ...p, sharedGpus: 4 }, NOW).pollReason, 'queue');
+  assert.equal(model.nextPoll(rec(running, { ...waits, last_seen: null }), p, NOW).pollReason, 'queue');   // unseen
+  assert.equal(model.nextPoll(rec({ ...running, gpus: 4 }, waits), p, NOW).pollReason, 'queue');   // beyond the share
+  const pub = { 1: { state: 'r', queue: 'a40-pub' } };
+  assert.equal(model.nextPoll(rec({ ...running, tasks: pub }, waits), p, NOW).pollReason, 'queue');
+  assert.equal(model.nextPoll(rec({ ...running, tasks: { 1: { state: 'r', queue: 'a40' } } }, waits), p, NOW).pollReason, 'long');
+  const group = { 1: { state: 'r', queue: 'mylab-gpu' } };                                         // a group's own queue
+  assert.equal(model.nextPoll(rec({ ...running, tasks: group }, waits), p, NOW).pollReason, 'queue');
+  const { buyin: _b, ...oldRecord } = running;                                                      // from 1.3.0
+  assert.equal(model.nextPoll(rec(oldRecord, waits), p, NOW).pollReason, 'queue');
 });
 
 test('helpers: dur, parseHeartbeat, bar', () => {
@@ -259,9 +283,10 @@ test('automatic watcher restart: only for active jobs with no fresh heartbeat, o
 });
 
 test('pollingFrom reads scc config show --json values, with defaults', () => {
-  assert.deepEqual(model.pollingFrom({ 'polling.queue_sec': 30, 'polling.long_min': 0 }), { queueSec: 30, longMin: 0 });
-  assert.deepEqual(model.pollingFrom(undefined), { queueSec: 60, longMin: 15 });
-  assert.deepEqual(model.pollingFrom({ 'polling.queue_sec': '90' }), { queueSec: 60, longMin: 15 });
+  assert.deepEqual(model.pollingFrom({ 'polling.queue_sec': 30, 'polling.long_min': 0, 'limits.shared_gpus': 4 }),
+    { queueSec: 30, longMin: 0, sharedGpus: 4 });
+  assert.deepEqual(model.pollingFrom(undefined), { queueSec: 60, longMin: 15, sharedGpus: 2 });
+  assert.deepEqual(model.pollingFrom({ 'polling.queue_sec': '90' }), { queueSec: 60, longMin: 15, sharedGpus: 2 });
 });
 
 test('real record from this kit parses', () => {

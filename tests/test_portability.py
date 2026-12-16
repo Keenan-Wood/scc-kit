@@ -163,3 +163,19 @@ def test_the_task_log_rotates_without_flock(tmp_path):
     task()
     assert old.read_text().startswith(big) and not lock.exists()
     assert log.read_text().startswith("\n=== ")
+
+
+@needs_linux
+def test_a_single_job_with_the_old_pinning_is_refused(stubbed):  # noqa: F811
+    """1.3.0's generated scripts read SGE_TASK_ID as a number, which Grid Engine sets to
+    "undefined" in a single job: such a script must be made again, not sent. Arrays are fine."""
+    proj, e, log = stubbed
+    old = 'CORES=$(python3 -c \'\no = (int(os.environ.get("SGE_TASK_ID", "1")) - 1)\n\')\n'
+    base = "#!/bin/bash -l\n# SUMMARY: s\n#$ -P lab\n#$ -N one\n#$ -cwd\n#$ -j y\n#$ -l h_rt=01:00:00\n"
+    (proj / "jobs" / "one.sh").write_text(base + "#$ -o logs/$JOB_NAME.$JOB_ID.log\n" + old + "echo hi\n")
+    r = scc_run(e, proj, "preview", "jobs/one.sh")
+    assert r.returncode != 0 and "make the script again with scc new" in r.stdout + r.stderr, r.stdout + r.stderr
+    (proj / "jobs" / "many.sh").write_text(base + "#$ -t 1-2\n#$ -o logs/$JOB_NAME.$JOB_ID.$TASK_ID.log\n"
+                                           + old + "echo hi\n")
+    r = scc_run(e, proj, "preview", "jobs/many.sh")
+    assert "make the script again" not in r.stdout + r.stderr, r.stdout + r.stderr

@@ -31,7 +31,8 @@ automatic poll (`last_auto_poll`), whichever comes first:
   every 5 min                  from 4 min before the earliest expected end;
   every LONG_POLL_MIN (15 min) otherwise (0 = off).
 There is only ever one loop (watch.lock). A new submission only changes the record, which
-the loop notices within seconds; a newly queued job then brings it back to the QUEUE_POLL_SEC rate.
+the loop notices within seconds; a newly queued job then brings it back to the QUEUE_POLL_SEC rate
+(a GPU job your running jobs' GPUs hold back, once seen in the queue, doesn't: see held_back).
 Manual `--queue` runs also call `update`, but never change the loop's schedule.
 
 The dashboard (.scc/dashboard.html, from the template data/engine/scc-dashboard.html) and
@@ -73,6 +74,7 @@ except ImportError:                 # Windows Python: only the read-only command
 from ._common import OMP_CORES as _OMP_CORES
 from ._common import hms, hrt_seconds, in_wsl
 from ._io import atomic_write
+from .scc_info import SHARED_GPU_QUEUES
 
 ROOT = Path(os.environ.get("SCC_ROOT") or os.getcwd()).resolve()
 STATE = Path(os.environ.get("SCC_JOBS_FILE", ROOT / ".scc" / "jobs.json"))
@@ -100,6 +102,7 @@ QUEUE_FAST = 600 * SCALE        # a waiting job is checked every QUEUE_POLL_SEC 
 TICK = float(os.environ.get("SCC_WATCH_TICK", "30"))
 PAGE_MAX = DERIVED_EVERY + TICK + 180
 HEARTBEAT_MAX = max(120, 4 * TICK)   # older heartbeat = watcher gone (Windows-side check)
+HELD_POLL = 900 * SCALE         # a held-back job is still checked this often with the long poll off
 RUNNING_STATES = {"r", "t", "Rr", "Rt"}
 
 
@@ -258,6 +261,14 @@ def load():
         return load_unlocked()
 
 
+def shared_gpus():
+    """Your share of the shared GPU queues: GPUs at once (SHARED_GPUS, setting limits.shared_gpus)."""
+    try:
+        return int(conf("SHARED_GPUS", "2"))
+    except ValueError:
+        return 2
+
+
 def expected_seconds(script, hrt, ntasks, tc, gpus=0):
     """(seconds, source). EXPECT line in the script wins; else derive from h_rt.
     GPU arrays run at most SHARED_GPUS // gpus tasks at once (SCC quota
@@ -273,11 +284,7 @@ def expected_seconds(script, hrt, ntasks, tc, gpus=0):
     per_task = max(60, (h - 900) / 1.5)          # inverse of h_rt = 1.5 x expected + 15 min
     at_once = max(1, tc)
     if gpus > 0:
-        try:
-            shared = int(conf("SHARED_GPUS", "2"))
-        except ValueError:
-            shared = 2
-        at_once = min(at_once, max(1, shared // gpus))
+        at_once = min(at_once, max(1, shared_gpus() // gpus))
     waves = math.ceil(max(1, ntasks) / at_once) if ntasks > 1 else 1
     return int(per_task * waves), f"derived from h_rt={hrt} x {waves} wave(s)"
 
@@ -307,14 +314,16 @@ def interval_text(s: float) -> str:
     return f"{m}m {x:02d}s" if m else f"{x}s"
 
 
-def waiting_poll_text() -> str:
+def waiting_poll_text(gpu: bool = False) -> str:
     """How often a waiting job is polled, from the settings: QUEUE_POLL_SEC for its first
-    QUEUE_FAST after submit, then the larger of that and MIN_INTERVAL (as next_poll does)."""
+    QUEUE_FAST after submit, then the larger of that and MIN_INTERVAL (as next_poll does); a
+    GPU job less often while your running jobs hold the GPUs it needs (held_back)."""
     queue_s = poll_settings()[0] / SCALE
     later = max(queue_s, MIN_INTERVAL / SCALE)
     text = f"polled every {interval_text(queue_s)} while it waits"
     after = f" (every {interval_text(later)} after {interval_text(QUEUE_FAST / SCALE)})"
-    return text + (after if later != queue_s else "")
+    return text + (after if later != queue_s else "") + (", less often if your running jobs hold the GPUs it needs"
+                                                         if gpu else "")
 
 
 def poll_settings():
@@ -425,7 +434,7 @@ def expand_tasks(spec):
 
 def parse_qstat(text):
     """-> {id: {'states': set, 'start': earliest running start, 'running': n, 'queued': n,
-                'tasks': {task_id: {'state', 'host', 'start'}}}}
+                'tasks': {task_id: {'state', 'host', 'queue', 'start'}}}}
     'tasks' holds running tasks and tasks in a non-plain-'qw' state (Eqw, hqw, ...); plain
     queued tasks are implied. A non-array job is task '1'."""
     jobs = {}
@@ -439,9 +448,10 @@ def parse_qstat(text):
         except ValueError:
             t = None
         rest = f[7:]
-        host = None
+        host = queue = None
         if rest and "@" in rest[0]:
-            host = rest[0].split("@", 1)[1].split(".")[0]
+            queue, host = rest[0].split("@", 1)
+            host = host.split(".")[0]
             rest = rest[1:]                  # queue column (only for running/scheduled tasks)
         spec = rest[1] if len(rest) > 1 else ""
         ntask = count_tasks(spec) if spec else 1
@@ -453,7 +463,7 @@ def parse_qstat(text):
             if t and (j["start"] is None or t < j["start"]):
                 j["start"] = t
             for tid in expand_tasks(spec):
-                j["tasks"][tid] = {"state": state, "host": host, "start": t}
+                j["tasks"][tid] = {"state": state, "host": host, "queue": queue, "start": t}
         else:
             j["queued"] += ntask
             if state != "qw":
@@ -712,14 +722,15 @@ def cmd_register(a):
             "expected_end": now + exp, "state": "submitted", "ntasks": a.ntasks,
             "tasks_running": 0, "tasks_queued": a.ntasks, "last_seen": None,
             "finished_at": None, "fetched_at": None,
-            "hrt": a.hrt, "slots": a.slots, "gpus": a.gpus, "task_spec": a.tasks or None,
+            "hrt": a.hrt, "slots": a.slots, "gpus": a.gpus, "buyin": bool(a.buyin), "task_spec": a.tasks or None,
             **script_meta(a.script), "tasks": {},
         }
         if a.summary:
             st["jobs"][a.id]["summary"] = a.summary
         if a.remote_dir:                  # where its results are, should remote_dir change (E2-6)
             st["jobs"][a.id]["remote_dir"] = a.remote_dir
-    print(f" tracked job {a.id}: expected {hms(exp)} ({src}), ends ~{fmt_t(now + exp)}; {waiting_poll_text()}")
+    gpu = 0 < a.gpus <= shared_gpus() and not a.buyin       # a job held_back can apply to
+    print(f" tracked job {a.id}: expected {hms(exp)} ({src}), ends ~{fmt_t(now + exp)}; {waiting_poll_text(gpu)}")
 
 
 def cmd_remote_dirs(a):
@@ -949,6 +960,37 @@ def waiting(j):
             and "E" not in s and "h" not in s)
 
 
+def share_held(active, shared):
+    """GPUs your running tasks hold in your share of the shared GPU queues (SHARED): tasks on those
+    queues (SHARED_GPU_QUEUES; a task whose queue isn't known counts too). Not a job asking for
+    more than the share, a buy-in job (-l buyin), or a task on a buy-in node (*-pub, a group's own)."""
+    held = 0
+    for k in active:
+        g = k.get("gpus") or 0
+        if g <= 0 or g > shared or k.get("buyin"):
+            continue
+        running = [r for r in (k.get("tasks") or {}).values() if r.get("state") in RUNNING_STATES]
+        n = (sum(1 for r in running if r.get("queue") in (None, *SHARED_GPU_QUEUES)) if running
+             else k.get("tasks_running") or 0)
+        held += g * n
+    return held
+
+
+def held_back(j, active, shared):
+    """A waiting GPU job unlikely to start before one of your running jobs ends: its GPUs and
+    those your running tasks hold exceed your share of the shared GPU queues (only idle buy-in
+    GPUs could take it sooner). Only once the watcher has seen it in the queue (so a rejected
+    job, Eqw, shows at once), and only when every GPU record is from 1.3.1 or later, which
+    records -l buyin. (as heldBack in the extension's model.js)"""
+    need = j.get("gpus") or 0
+    if need <= 0 or need > shared or j.get("buyin") or not j.get("last_seen"):
+        return False
+    if any("buyin" not in k for k in active if k.get("gpus")):
+        return False                     # recorded before 1.3.1: buy-in jobs can't be told apart
+    held = share_held(active, shared)
+    return held > 0 and held + need > shared
+
+
 POLL_REASONS = {"queue": "a job is waiting to start", "end": "a job may finish soon",
                 "long": "routine check", "cancel": "a cancelled job is leaving",
                 "acct": "a finished job's accounting record isn't written yet"}
@@ -959,7 +1001,8 @@ def next_poll(st, now):
     """(due, reason) of the next automatic poll, or (None, None) with no active jobs.
     The earliest of: every QUEUE_POLL_SEC while a job waits in the queue (for its first
     QUEUE_FAST after submit; after that every MIN_INTERVAL, or QUEUE_POLL_SEC if longer, so
-    long waits don't load the scheduler); every 5 min from
+    long waits don't load the scheduler), unless it is held back (held_back: unlikely to start
+    before your running jobs free GPUs, so their ends are what to watch); every 5 min from
     LEAD before the earliest expected end; every LONG_POLL_MIN. All are counted from the
     last automatic poll. A closed SSH session slows every rate to 5 min."""
     active = [j for j in st["jobs"].values() if j["state"] != "finished"]
@@ -973,7 +1016,10 @@ def next_poll(st, now):
     options = [(max(end, last + MIN_INTERVAL), "end")]
     if long_s > 0:
         options.append((last + long_s, "long"))
-    waits = [j for j in active if waiting(j)]
+    shared = shared_gpus()
+    waits = [j for j in active if waiting(j) and not held_back(j, active, shared)]
+    if long_s <= 0 and any(waiting(j) and held_back(j, active, shared) for j in active):
+        options.append((last + HELD_POLL, "long"))   # its job may end early, or idle buy-in GPUs take it
     if waits:
         fresh = any(now - (j.get("submitted") or 0) < QUEUE_FAST for j in waits)
         options.append((last + (queue_s if fresh else max(queue_s, MIN_INTERVAL)), "queue"))
@@ -1111,7 +1157,8 @@ def cmd_watch(a):
         return
     queue_s, long_s = poll_settings()
     log(f"watcher started (pid {os.getpid()}; polls every {queue_s:.0f} s while a job waits "
-        f"(every {max(queue_s, MIN_INTERVAL):.0f} s once it has waited {QUEUE_FAST:.0f} s), "
+        f"(every {max(queue_s, MIN_INTERVAL):.0f} s once it has waited {QUEUE_FAST:.0f} s; not for a GPU job "
+        f"your running jobs' GPUs hold back), "
         f"every {MIN_INTERVAL:.0f} s from {LEAD:.0f} s before an expected end, "
         f"else every {long_s:.0f} s)")
     try:
@@ -1287,6 +1334,7 @@ def main(argv=None):
             p.add_argument("--slots", type=int, default=1)
             p.add_argument("--summary", default="", help="instead of the script's SUMMARY line")
             p.add_argument("--remote-dir", default="", help="the remote_dir it was submitted to")
+            p.add_argument("--buyin", type=int, default=0, help="1: it requested -l buyin (the GPU share doesn't apply)")
     sub.add_parser("update")
     sub.add_parser("acct")
     p = sub.add_parser("mark-fetched")

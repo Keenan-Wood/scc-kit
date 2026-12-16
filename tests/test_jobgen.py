@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import time
 from pathlib import Path
@@ -509,3 +510,55 @@ def test_templates_set_the_deadline_from_their_h_rt(tmp_path):
         hrt = re.search(r"h_rt=(\d+):(\d+):(\d+)", tpl.read_text()).groups()
         want = time.time() + int(hrt[0]) * 3600 + int(hrt[1]) * 60 + int(hrt[2]) - 600
         assert abs(int(r.stdout.strip()) - want) < 30, (name, r.stdout, r.stderr)
+
+
+# ---------------------------------------------------------------- SGE_TASK_ID in a single job
+def _pinning_snippets():
+    """Every copy of the core-pinning code: jobgen's, the pool template's, the env build job's."""
+    data = Path(jobgen.__file__).parent / "data"
+    out = {"jobgen.PIN_CORES_PY": jobgen.PIN_CORES_PY}
+    for f in (data / "templates" / "TEMPLATE_pool.sh", data / "engine" / "scc-env"):
+        out[f.name] = re.search(r"python3 -c '\n(.*?)\n'", f.read_text(encoding="utf-8"), re.S).group(1)
+    return out
+
+
+def test_no_copy_of_the_pinning_reads_the_task_id_as_a_number():
+    for name, src in _pinning_snippets().items():
+        assert 'int(os.environ.get("SGE_TASK_ID"' not in src and "t.isdigit()" in src, name
+
+
+@pytest.mark.skipif(not hasattr(os, "sched_getaffinity") or len(os.sched_getaffinity(0)) < 2,
+                    reason="needs Linux and more than one core (the jobs' nodes)")
+@pytest.mark.parametrize("task", ["undefined", None, "", "3"])
+def test_core_pinning_takes_any_task_id(task):
+    """Grid Engine sets SGE_TASK_ID=undefined in a single job. On a node that doesn't confine
+    the job to its cores, the pinning raised on it and the job stopped: "could not choose cores"."""
+    import subprocess
+    import sys
+    env = {k: v for k, v in os.environ.items() if k != "SGE_TASK_ID"}
+    env["NSLOTS"] = "1"                       # fewer than this machine's cores: the unconfined branch
+    if task is not None:
+        env["SGE_TASK_ID"] = task
+    for name, src in _pinning_snippets().items():
+        r = subprocess.run([sys.executable, "-c", src], env=env, capture_output=True, text=True, timeout=30)
+        assert r.returncode == 0, (name, task, r.stderr)
+        cores = r.stdout.strip().split(",")
+        assert len(cores) == 1 and int(cores[0]) in os.sched_getaffinity(0), (name, task, r.stdout)
+
+
+def test_a_single_job_prints_no_task_number(tmp_path):
+    """Its start line printed "task undefined"; an array's names its task."""
+    for kind, want in (("single", False), ("array", True)):
+        plan, text = _render("from scc_kit import Job\n"
+                             f"Job('s', minutes=20, kind='{kind}').command('echo {{x}}', x=list(range(6)))\n", tmp_path)
+        line = next(x for x in text.splitlines() if "on $HOSTNAME: cores $CORES" in x)
+        assert plan.kind == kind and ("task $SGE_TASK_ID" in line) == want, line
+
+
+@needs_linux
+def test_records_hold_a_task_number_or_nothing(monkeypatch):
+    from scc_kit import pool, run
+    monkeypatch.setenv("SGE_TASK_ID", "undefined")
+    assert run.task_id() is None and pool.who()["task"] == "-"
+    monkeypatch.setenv("SGE_TASK_ID", "4")
+    assert run.task_id() == "4" and pool.who()["task"] == "4"

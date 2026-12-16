@@ -114,3 +114,11 @@ def test_install_lines_name_this_version():
         assert not stale, (f, stale)
     ext = (root / "vscode" / "src" / "extension.js").read_text(encoding="utf-8")
     assert "releases/download/v${v}/scc_kit-${v}-py3-none-any.whl" in ext     # the extension's default
+
+
+def test_the_extension_knows_the_shared_gpu_queues():
+    """model.js counts your GPU share from the same queues as jobs.py (scc_info.SHARED_GPU_QUEUES)."""
+    from scc_kit.scc_info import SHARED_GPU_QUEUES
+    model = (Path(__file__).resolve().parent.parent / "vscode" / "src" / "model.js").read_text(encoding="utf-8")
+    m = re.search(r"const SHARED_GPU_QUEUES = \[([^\]]*)\]", model)
+    assert m and re.findall(r"'([^']+)'", m.group(1)) == SHARED_GPU_QUEUES

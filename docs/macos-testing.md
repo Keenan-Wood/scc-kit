@@ -17,7 +17,7 @@ You run everything yourself, on your own SCC account. Nothing here needs anyone 
 2. **Before** installing rsync, install uv and the kit, and run the check, to see what it says with only Apple's rsync:
    ```bash
    curl -LsSf https://astral.sh/uv/install.sh | sh        # then open a new terminal
-   uv tool install https://github.com/Keenan-Wood/scc-kit/releases/download/v1.3.0/scc_kit-1.3.0-py3-none-any.whl
+   uv tool install https://github.com/Keenan-Wood/scc-kit/releases/download/v1.3.1/scc_kit-1.3.1-py3-none-any.whl
    scc doctor
    ```
    **Expect:** a ✗ on rsync saying "Apple's rsync can't do this: brew install rsync".

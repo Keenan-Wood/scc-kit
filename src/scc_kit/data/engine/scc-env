@@ -110,7 +110,8 @@ if len(a) > n:
         s = idle(); time.sleep(0.5); e = idle()
     except OSError:
         s = e = {}
-    o = (int(os.environ.get("SGE_TASK_ID", "1")) - 1) * n % len(a)
+    t = os.environ.get("SGE_TASK_ID", "")   # "undefined" in a single (non-array) job
+    o = ((int(t) if t.isdigit() else 1) - 1) * n % len(a)
     d = {c: e.get(c, 0) - s.get(c, 0) for c in a}
     q = max(list(d.values()) + [1])
     # cores at least 90% as idle as the idlest count as equally idle, so tasks that start

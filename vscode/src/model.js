@@ -7,20 +7,20 @@
  */
 
 /**
- * @typedef {{state?: string, host?: string, start?: number, end?: number,
+ * @typedef {{state?: string, host?: string, queue?: string, start?: number, end?: number,
  *   exit?: number, wall?: number, maxvmem?: string, cpu?: number, slots?: number, why?: string}} Task
  * @typedef {{id: string, name: string, script: string, submitted: number,
  *   expected_s: number, start: number|null, expected_end: number, state: string,
- *   ntasks: number, tasks_running: number, tasks_queued: number,
+ *   ntasks: number, tasks_running: number, tasks_queued: number, last_seen?: number|null,
  *   finished_at: number|null, fetched_at: number|null, hrt?: string, slots?: number,
- *   gpus?: number, summary?: string, description?: string, tasks?: Record<string, Task>,
+ *   gpus?: number, buyin?: boolean, summary?: string, description?: string, tasks?: Record<string, Task>,
  *   acct?: {ok: number, failed: number, stopped?: number, at: number}, acct_error?: string,
  *   acct_pending?: boolean, acct_tries?: number,
  *   usage?: Record<string, number|null>, advice?: string[], cancelled_at?: number}} Job
  * @typedef {{jobs: Record<string, Job>, last_auto_poll?: number,
  *   last_checked?: number|null, session_closed?: number|null,
  *   fetch_failed_at?: number, fetch_error?: string}} JobRecord
- * @typedef {{queueSec: number, longMin: number}} Polling  QUEUE_POLL_SEC, LONG_POLL_MIN
+ * @typedef {{queueSec: number, longMin: number, sharedGpus: number}} Polling  QUEUE_POLL_SEC, LONG_POLL_MIN, SHARED_GPUS
  * @typedef {'queue'|'end'|'long'|'cancel'|'acct'} PollReason
  *
  * @typedef {'error'|'running'|'queued'|'cancelling'|'fetching'|'done'|'cancelled'} Phase
@@ -48,7 +48,7 @@ const HEARTBEAT_MAX = 180;
 const LEAD = 240;           // s: 5-minute polling starts this long before an expected end
 const MIN_INTERVAL = 300;   // s: polling interval near an expected end
 const QUEUE_FAST = 600;     // s: a waiting job is checked every queueSec this long after submit
-const POLLING = { queueSec: 60, longMin: 15 };   // defaults, as in scc_jobs.py
+const POLLING = { queueSec: 60, longMin: 15, sharedGpus: 2 };   // defaults, as in scc_jobs.py
 const RECENT = 86400;       // s: finished jobs stay listed this long once fetched
 const RESTART_GAP = 600;    // s: at most one automatic watcher start per 10 minutes
 
@@ -150,9 +150,46 @@ function waiting(j) {
     && !j.state.includes('E') && !j.state.includes('h');
 }
 
+const RUNNING = ['r', 't', 'Rr', 'Rt'];      // as RUNNING_STATES in jobs.py
+/** The shared GPU queues, as scc_info.SHARED_GPU_QUEUES (tests/test_contract.py keeps them equal) */
+const SHARED_GPU_QUEUES = ['a40', 'a100', 'h200', 'k40', 'l40s', 'p100', 'rp6k', 'v100'];
+const HELD_POLL = 900;                        // as HELD_POLL in jobs.py
+
+/**
+ * GPUs your running tasks hold in your share of the shared GPU queues: tasks on those queues (or
+ * whose queue isn't known); not a job asking for more than the share or a buy-in job (as
+ * share_held() in jobs.py). @param {Job[]} active @param {number} shared
+ */
+function shareHeld(active, shared) {
+  let held = 0;
+  for (const k of active) {
+    const g = k.gpus || 0;
+    if (g <= 0 || g > shared || k.buyin) continue;
+    const running = Object.values(k.tasks || {}).filter(r => RUNNING.includes(r.state || ''));
+    const n = running.length ? running.filter(r => r.queue == null || SHARED_GPU_QUEUES.includes(r.queue)).length
+      : (k.tasks_running || 0);
+    held += g * n;
+  }
+  return held;
+}
+
+/**
+ * A waiting GPU job unlikely to start before one of your running jobs ends: its GPUs and those
+ * your running tasks hold exceed your share. Only once seen in the queue, and only when every GPU
+ * record has buyin (1.3.1 on) (as held_back() in jobs.py).
+ * @param {Job} j @param {Job[]} active @param {number} shared
+ */
+function heldBack(j, active, shared) {
+  const need = j.gpus || 0;
+  if (need <= 0 || need > shared || j.buyin || !j.last_seen) return false;
+  if (active.some(k => k.gpus && !('buyin' in k))) return false;   // recorded before 1.3.1
+  const held = shareHeld(active, shared);
+  return held > 0 && held + need > shared;
+}
+
 /**
  * Next automatic poll and why, as next_poll() in jobs.py: the earliest of every
- * queueSec while a job waits (for QUEUE_FAST after its submit, then every 5 min or queueSec if longer), every
+ * queueSec while a job waits and isn't held back (for QUEUE_FAST after its submit, then every 5 min or queueSec if longer), every
  * 5 min from LEAD before the earliest expected end, and
  * every longMin; all from the last automatic poll. A closed session slows it to 5 min.
  * @param {JobRecord|null} rec @param {Polling} p @param {number} now
@@ -171,7 +208,9 @@ function nextPoll(rec, p, now) {
   /** @type {[number, PollReason][]} */
   const options = [[Math.max(end, last + MIN_INTERVAL), 'end']];
   if (p.longMin > 0) options.push([last + p.longMin * 60, 'long']);
-  const waits = active.filter(waiting);
+  const shared = p.sharedGpus == null ? POLLING.sharedGpus : p.sharedGpus;
+  const waits = active.filter(j => waiting(j) && !heldBack(j, active, shared));
+  if (p.longMin <= 0 && active.some(j => waiting(j) && heldBack(j, active, shared))) options.push([last + HELD_POLL, 'long']);
   if (waits.length) {
     const fresh = waits.some(j => now - (j.submitted || 0) < QUEUE_FAST);
     options.push([last + (fresh ? queueS : Math.max(queueS, MIN_INTERVAL)), 'queue']);
@@ -224,7 +263,8 @@ function parsePolling(text) {
     const m = new RegExp(`^${key}=["']?(\\d+(?:\\.\\d+)?)`, 'm').exec(text);
     return m ? parseFloat(m[1]) : dflt;
   };
-  return { queueSec: num('QUEUE_POLL_SEC', POLLING.queueSec), longMin: num('LONG_POLL_MIN', POLLING.longMin) };
+  return { queueSec: num('QUEUE_POLL_SEC', POLLING.queueSec), longMin: num('LONG_POLL_MIN', POLLING.longMin),
+    sharedGpus: num('SHARED_GPUS', POLLING.sharedGpus) };
 }
 
 /** The polling rates from `scc config show --json` values, with the kit's defaults.
@@ -232,7 +272,8 @@ function parsePolling(text) {
 function pollingFrom(values) {
   const v = values || {};
   const num = (/** @type {string} */ k, /** @type {number} */ d) => (typeof v[k] === 'number' ? /** @type {number} */ (v[k]) : d);
-  return { queueSec: num('polling.queue_sec', POLLING.queueSec), longMin: num('polling.long_min', POLLING.longMin) };
+  return { queueSec: num('polling.queue_sec', POLLING.queueSec), longMin: num('polling.long_min', POLLING.longMin),
+    sharedGpus: num('limits.shared_gpus', POLLING.sharedGpus) };
 }
 
 /** The record's jobs, each with a string state: a hand-edited or partly written record must not
@@ -286,6 +327,6 @@ function newerVersion(a, b) {
 }
 
 module.exports = {
-  HEARTBEAT_MAX, jobView, summarize, nextPoll, waiting, shouldStartWatcher, dur, rel, clock,
+  HEARTBEAT_MAX, jobView, summarize, nextPoll, waiting, heldBack, shouldStartWatcher, dur, rel, clock,
   parseHeartbeat, parsePolling, pollingFrom, jobsOf, isJobPath, lastJson, submitChoices, newerVersion,
 };

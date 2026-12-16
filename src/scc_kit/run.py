@@ -112,11 +112,18 @@ def result_key(target: str, args) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
+def task_id():
+    """This array task's number (as Grid Engine gives it, a string), or None: Grid Engine sets
+    SGE_TASK_ID to "undefined" in a single (non-array) job."""
+    t = os.environ.get("SGE_TASK_ID", "")
+    return t if t.isdigit() else None
+
+
 def save_result(job: str, call: str, target: str, args, value) -> Path:
     out = Path("results") / ".runs" / job / "{}.json".format(result_key(target, args))
     out.parent.mkdir(parents=True, exist_ok=True)
     record = {"target": target, "args": args, "value": value, "call": call,
-              "job_id": os.environ.get("JOB_ID"), "task_id": os.environ.get("SGE_TASK_ID"),
+              "job_id": os.environ.get("JOB_ID"), "task_id": task_id(),
               "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     try:
         text = json.dumps(record, indent=1, default=repr)

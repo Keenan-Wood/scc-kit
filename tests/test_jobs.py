@@ -59,6 +59,46 @@ def test_polling_schedule():
     assert why == "end" and due == now
 
 
+def test_a_waiting_job_held_back_by_your_running_gpus_doesnt_set_the_pace(monkeypatch):
+    """Your share of the shared GPU queues (SHARED_GPUS) is in use by your running job: the
+    waiting GPU job can't start before it ends, so the watcher polls at the long rate (and from
+    shortly before that end), not every few minutes. Buy-in jobs aren't held to the share."""
+    monkeypatch.delenv("SCC_ROOT", raising=False)
+    monkeypatch.setenv("SHARED_GPUS", "2")
+    from scc_kit import jobs
+    now = 1_800_000_000.0
+    running = {"state": "r", "gpus": 2, "buyin": False, "tasks_running": 1, "expected_end": now + 7200,
+               "submitted": now - 7200, "last_seen": now - 60}
+    waits = {"state": "qw", "gpus": 1, "buyin": False, "tasks_running": 0, "expected_end": now + 10800,
+             "submitted": now - 3600, "last_seen": now - 60}
+
+    def why(*js, last=now):
+        return jobs.next_poll({"jobs": {str(i): j for i, j in enumerate(js)}, "last_auto_poll": last}, now)[1]
+    assert why(running, waits) == "long"                         # 2 held + 1 wanted > 2
+    assert why({**running, "gpus": 1}, waits) == "queue"         # 1 + 1 fits
+    assert why(running, {**waits, "buyin": True}) == "queue"     # not held to the share
+    assert why({**running, "buyin": True}, waits) == "queue"     # its GPUs aren't in the share
+    assert why(running, {**waits, "gpus": 0}) == "queue"
+    assert why(running, waits, {**waits, "gpus": 0}) == "queue"  # another waiting job can start
+    near = {**running, "expected_end": now + 200}                # its end is near: watch it
+    assert why(near, waits, last=now - 400) == "end"
+    assert why(running, {**waits, "last_seen": None}) == "queue"  # not seen in the queue yet (Eqw?)
+    assert why({**running, "gpus": 4}, waits) == "queue"         # beyond the share: idle buy-in GPUs only
+    pub = {"1": {"state": "r", "queue": "a40-pub", "start": now - 600}}
+    assert why({**running, "tasks": pub}, waits) == "queue"      # on a buy-in node's idle GPUs
+    shared = {"1": {"state": "r", "queue": "a40", "start": now - 600}}
+    assert why({**running, "tasks": shared}, waits) == "long"
+    group = {"1": {"state": "r", "queue": "mylab-gpu", "start": now - 600}}
+    assert why({**running, "tasks": group}, waits) == "queue"    # a group's own buy-in queue
+    monkeypatch.setenv("LONG_POLL_MIN", "0")                      # long poll off: still every 15 min
+    assert jobs.next_poll({"jobs": {"1": running, "2": waits}, "last_auto_poll": now}, now) == (now + 900, "long")
+    monkeypatch.delenv("LONG_POLL_MIN")
+    old_record = {k: v for k, v in running.items() if k != "buyin"}
+    assert why(old_record, waits) == "queue"                     # from 1.3.0: keep the old rates
+    monkeypatch.setenv("SHARED_GPUS", "4")
+    assert why(running, waits) == "queue"
+
+
 # ---------------------------------------------------------------- usage and advice (own jobs' qacct)
 DATA = __import__("pathlib").Path(__file__).parent / "data"
 
@@ -301,6 +341,9 @@ def test_the_tracked_message_tells_the_real_polling(proj, env):
     assert "polled every minute while it waits (every 5 min after 10 min)" in r.stdout, r.stdout + r.stderr
     r = jobs_py(proj, env, *reg, "--id", "2", extra={"QUEUE_POLL_SEC": "1800"})
     assert r.stdout.rstrip().endswith("polled every 30 min while it waits"), r.stdout + r.stderr
+    jobs_py(proj, env, *reg, "--id", "9", "--gpus", "1", "--buyin", "1")
+    rec = json.loads((proj / ".scc" / "jobs.json").read_text())["jobs"]
+    assert rec["9"]["buyin"] is True and rec["1"]["buyin"] is False          # -l buyin, recorded
     r = jobs_py(proj, env, *reg, "--id", "3", extra={"QUEUE_POLL_SEC": "90"})
     assert "polled every 1m 30s while it waits (every 5 min after 10 min)" in r.stdout, r.stdout + r.stderr
     # the whole way: the setting, through the scc command, to the job record's message

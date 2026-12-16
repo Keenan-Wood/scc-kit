@@ -393,7 +393,7 @@ echo "$(date '+%F %T')  $script  $ver  $out" >> .scc/submissions.log
 if [[ $out =~ Your\ job(-array)?\ ([0-9]+)[^\ ]*\ \(\"([^\"]*)\"\) ]]; then
   "${JOBS[@]}" register --id "${BASH_REMATCH[2]}" --name "${BASH_REMATCH[3]}" \
     --script "$script" --hrt "$hrt" --ntasks "$ntasks" --tc "${tc:-1}" \
-    --tasks "${t:-}" --slots "$slots" --gpus "${gpus:-0}" --remote-dir "$REMOTE_DIR" \
+    --tasks "${t:-}" --slots "$slots" --gpus "${gpus:-0}" --buyin "${buyin:-0}" --remote-dir "$REMOTE_DIR" \
     || warn "job submitted, but local tracking failed"
   if [[ $build_new == new ]]; then     # track the env build job too
     track_build "$build_id" "Python env build from uv.lock (needs compiling); job ${BASH_REMATCH[2]} waits for it"

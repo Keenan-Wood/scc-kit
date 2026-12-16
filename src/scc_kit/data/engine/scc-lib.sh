@@ -382,7 +382,7 @@ prepare_job() {
         -l)  IFS=, read -ra res <<< "${2:-}"
              for r in ${res[@]+"${res[@]}"}; do
                case $r in
-                 buyin) buyin=1;;
+                 buyin|buyin=[Tt][Rr][Uu][Ee]|buyin=1) buyin=1;;
                  h_rt=*) hrt=${r#h_rt=};;
                  gpus=*) gpus=${r#gpus=};;
                  gpu_c=*) gpu_c=${r#gpu_c=};;
@@ -408,6 +408,12 @@ prepare_job() {
   [[ -z $(tail -c1 "$script") ]] || { echo "✗ file must end with a newline"; errs=1; }
   if grep -q $'\r' "$script"; then   # e.g. saved from a Windows-opened VS Code window
     echo "✗ job script has Windows (CRLF) line endings: click 'CRLF' in the VS Code status bar, choose LF, save"
+    errs=1
+  fi
+  # core pinning from scc-kit 1.3.0 and earlier read SGE_TASK_ID as a number; Grid Engine sets it
+  # to "undefined" in a single job, which then stopped on nodes that don't confine it (1.3.1)
+  if [[ -z $t ]] && grep -qF 'int(os.environ.get("SGE_TASK_ID", "1"))' "$script"; then
+    echo "✗ its core pinning (from scc-kit 1.3.0 or earlier) stops a single job on some nodes (\"could not choose cores\"): make the script again with scc new, from its spec"
     errs=1
   fi
   local f

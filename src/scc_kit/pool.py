@@ -176,7 +176,7 @@ def who(device: str = "-", slot: int = 0) -> Dict[str, Any]:
     """Who holds a claim: job, array task, host, device, slot and time."""
     return {
         "job": os.environ.get("JOB_ID", "local"),
-        "task": os.environ.get("SGE_TASK_ID", "-"),
+        "task": task if (task := os.environ.get("SGE_TASK_ID", "")).isdigit() else "-",   # "undefined": single job
         "host": socket.gethostname(),
         "device": device,
         "slot": slot,

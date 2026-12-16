@@ -2,6 +2,17 @@
 
 Review findings left for later, by the release whose review raised them: what, where, and why it waits. Each commit's changes get an independent review before they are committed; bugs and risks are fixed then, and the nits not fixed are recorded here.
 
+## 1.3.1
+
+- **The guard needs a designed rework (first priority, 1.3.2).** Patching it for 1.3.1 opened a new hole each round, so 1.3.1 ships 1.3.0's guard unchanged; the work so far is in `git stash` ("guard rework, for 1.3.2"), with tests. What the reviews of that work found, all to be covered, with a corpus of everyday commands that must keep passing (`env SCC_USER_CONFIG=$(mktemp) uv run pytest`, `source $(conda info --base)/…`, `bash $(git rev-parse --show-toplevel)/x.sh`):
+  - **A false positive in 1.3.0:** a command ending in a name like `owner/scc-kit` asks (`gh run view 5 --repo owner/scc-kit`): the tripwire's two subcommand lists, joined, meet in a double space that an empty next word matches. That accident is also what makes `xargs scc` and `scc $(…)` ask today: fix all three together.
+  - **`scc` fed by `xargs` or `parallel`:** the subcommand comes from their input (`echo submit | xargs scc`), from options the guard can't skip (`--max-args 1`, BSD `-J`), or from a replace-string that can be spelled like a harmless subcommand (`xargs -I preview scc preview`). `parallel` also runs a quoted command string through a shell (`parallel 'scc submit' ::: jobs/a.sh`) and reaches hosts itself (`parallel -S host …`).
+  - **Placeholders and substitutions:** `{}`, `:::`/`::::`, `$VAR`, `$(…)` and backticks as `scc`'s subcommand or `config`'s action, including after `poetry run`, `conda run`, `make` and the like; inside a word (`scc sub$(echo mit)`, `sc$(true)c submit`, `rs$(true)ync`); backtick pairs after the first (the open/close test looks for any earlier backtick, not an odd count); globs (`scc subm?t`).
+  - **`python -m scc_kit.jobs`** with a substitution or fed by xargs (`echo watch | xargs python3 -m scc_kit.jobs`).
+  - **Text piped into a shell** (`echo 'scc submit jobs/x.sh' | bash`, `… | parallel`), which a here-document read by a shell already gets.
+- **The watcher reads its settings when it starts** (`jobs.py`), so after `scc config set limits.shared_gpus …` or a `polling.*` change, it keeps the old values until it restarts, while the status bar's "next poll" (the extension re-reads settings every 10 minutes) already shows the new ones. Restart it (`scc watch --start` after the old one exits) or have it re-read the settings now and then.
+- **CI's one-at-a-time macOS jobs serialize only within a run** (`.github/workflows/test.yml`). Two runs at once (a quick second push, a pull request) still compete for GitHub's Apple Silicon runner; a job-level `concurrency` group keeps only one pending job, which would cancel the matrix's second leg. Re-run cancelled jobs.
+
 ## 1.3.0
 
 - **Commands that need no fetch also need rsync 3** (`src/scc_kit/cli.py`, `Project.engine`). `scc session`, `scc queue` and `scc cancel` refuse to run without rsync 3, even when nothing is waiting to be fetched: each may fetch finished jobs, and a refusal up front reads better than a failed fetch halfway. Kept; the CHANGELOG lists them. Revisit if a Mac user wants a session before installing Homebrew's rsync.

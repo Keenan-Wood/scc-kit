@@ -142,10 +142,10 @@ function dur(s) {
 }
 const P = D.poll || {};
 function every(s) { return s === 60 ? "minute" : s % 60 ? dur(s) : s / 60 + " min"; }   // as interval_text()
-function waitPolls() {     // as waiting_poll_text() in jobs.py: queue_s at first, then at least min_s
+function waitPolls(gpu) {  // as waiting_poll_text(gpu) in jobs.py: queue_s at first, then at least min_s
   const q = P.queue_s || 60, later = Math.max(q, P.min_s || 300);
   return every(q) + " while a job waits to start" + (later !== q ? " (every " + every(later) + " after " +
-    every(P.fast_s || 600) + ")" : "");
+    every(P.fast_s || 600) + ")" : "") + (gpu ? ", less often if your running jobs hold the GPUs it needs" : "");
 }
 function rel(t) {
   if (!t) return "–";
@@ -355,7 +355,7 @@ function render() {
     el("footer", {},
       el("div", { class: "legend" }, ["queued", "running", "ok", "failed", "stopped", "ended", "hold"].map(k =>
         el("span", {}, el("span", { class: "sq", bg: COLOR[k] }), LABEL[k]))),
-      el("div", {}, "From .scc/jobs.json. Tasks update when the watcher polls the queue: every " + waitPolls() +
+      el("div", {}, "From .scc/jobs.json. Tasks update when the watcher polls the queue: every " + waitPolls(D.jobs.some(j => j.gpus > 0)) +
         ", every " + every(P.min_s || 300) + " near expected ends" +
         (P.long_s > 0 ? ", every " + every(P.long_s) + " otherwise" : "") +
         ". Run “SCC: my queue” to poll now. This page reloads every 30 s."))].flat());

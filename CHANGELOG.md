@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.1
+
+A crash fix for single jobs, and calmer polling while your GPU share is in use.
+
+- **Single jobs no longer stop with "could not choose cores".** Grid Engine sets `SGE_TASK_ID` to `undefined` in a single (non-array) job, and the core pinning that generated scripts run read it as a number. On a node that doesn't confine a job to its own cores, the job stopped within a second, before its command ran. A task ID that isn't a number now counts as task 1, in generated scripts, the pool template and the env build job. A single job's start line no longer prints "task undefined", and `results/.runs/` and pool claims record no task number for it rather than "undefined". **Regenerate single jobs** made by earlier versions (`scc new SPEC`): preview and submit now refuse a single-job script with the old pinning. A job made with `kind="array"` was never affected.
+- **The watcher polls less while your GPU share is in use.** A GPU job waiting behind your own running GPU jobs (their GPUs in the shared queues and its own exceed `limits.shared_gpus`) is unlikely to start before one of them ends, so once the watcher has seen it in the queue, it no longer polls every few minutes for it: it polls at the long rate, and every 5 minutes from shortly before the running job's expected end. With the long poll off, it is still checked every 15 minutes. Buy-in jobs (`-l buyin` or `buyin=true`, now recorded), jobs asking for more GPUs than the share, and tasks outside the shared GPU queues aren't counted. Jobs recorded before 1.3.1 keep the old rates. The status bar's "next poll" follows the same rule.
+- **CI:** the macOS jobs run one at a time. GitHub gives the repository about one Apple Silicon runner at once, and jobs queued beside it were cancelled unrun.
+
 ## 1.3.0
 
 macOS, as a preview: the kit runs on a Mac with its own bash and tools, plus Homebrew's rsync. CI tests it on macOS 15 and 26 (Apple Silicon); validation on real Macs is under way (`docs/macos-testing.md`). On Windows (WSL) and Linux, the extension's install, `scc doctor`'s VS Code checks, the dashboard's watcher status and the polling text change (below).

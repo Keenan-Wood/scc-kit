@@ -80,6 +80,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
+      # one at a time: GitHub gives this repository about one Apple Silicon runner at once, and a
+      # job queued beside it is cancelled unrun after 15 minutes
+      max-parallel: 1
       matrix:
         os: [macos-15, macos-latest]
     steps:
@@ -177,7 +180,9 @@ jobs:
 
   extension-macos:
     # The same integration test on macOS: its /bin/bash 3.2 runs the stub scc and make-project.sh,
-    # and VS Code needs no virtual display there. (macos-15: macos-latest's runners were twice unavailable)
+    # and VS Code needs no virtual display there. After the macOS suite, for the runner (above).
+    needs: macos
+    if: ${{ !cancelled() }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
