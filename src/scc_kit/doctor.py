@@ -1,10 +1,79 @@
 """`scc doctor`: check this machine's and this project's setup (local, read-only)."""
 from __future__ import annotations
 
+import os
+import platform
 import shutil
 import sys
+from dataclasses import dataclass
+from pathlib import Path
 
 from . import INSTALL_SOURCE, __version__, config
+
+# How to install the tools each check needs, by package manager (review L-2)
+PACKAGES: dict[str, tuple[str, dict[str, str]]] = {
+    "apt": ("sudo apt install", {"ssh": "openssh-client", "rsync": "rsync", "bash": "bash", "flock": "util-linux"}),
+    "dnf": ("sudo dnf install", {"ssh": "openssh-clients", "rsync": "rsync", "bash": "bash", "flock": "util-linux"}),
+    "pacman": ("sudo pacman -S", {"ssh": "openssh", "rsync": "rsync", "bash": "bash", "flock": "util-linux"}),
+    "zypper": ("sudo zypper install", {"ssh": "openssh", "rsync": "rsync", "bash": "bash", "flock": "util-linux"}),
+    "brew": ("brew install", {"ssh": "openssh", "rsync": "rsync", "bash": "bash", "flock": "flock"}),
+}
+# /etc/os-release ID or ID_LIKE -> package manager
+MANAGERS = {"debian": "apt", "ubuntu": "apt", "linuxmint": "apt", "pop": "apt", "fedora": "dnf", "rhel": "dnf",
+            "centos": "dnf", "rocky": "dnf", "almalinux": "dnf", "arch": "pacman", "manjaro": "pacman",
+            "endeavouros": "pacman", "opensuse": "zypper", "suse": "zypper", "sles": "zypper",
+            "opensuse-leap": "zypper", "opensuse-tumbleweed": "zypper"}
+
+
+@dataclass
+class Platform:
+    kind: str                  # "wsl", "linux", "macos" or "windows"
+    label: str                 # e.g. "WSL: Ubuntu 24.04", "Linux: Fedora Linux 43"
+    manager: str | None        # a key of PACKAGES, or None when unknown
+
+
+def os_release(path: Path = Path("/etc/os-release")) -> dict[str, str]:
+    """The KEY=value lines of an os-release file (quotes removed); {} if it can't be read."""
+    out: dict[str, str] = {}
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return out
+    for line in text.splitlines():
+        key, sep, value = line.strip().partition("=")
+        if sep and key and not key.startswith("#"):
+            out[key] = value.strip().strip("\"'")
+    return out
+
+
+def platform_info(release: Path = Path("/etc/os-release"), wsl: bool | None = None) -> Platform:
+    """Where the kit runs: WSL, a Linux distribution (from os-release), macOS or Windows."""
+    if os.name == "nt":
+        return Platform("windows", "Windows", None)
+    if sys.platform == "darwin":
+        return Platform("macos", f"macOS {platform.mac_ver()[0] or '?'} {platform.machine()}", "brew")
+    rel = os_release(release)
+    name = rel.get("PRETTY_NAME") or rel.get("NAME") or "unknown distribution"
+    ids = [rel.get("ID", ""), *rel.get("ID_LIKE", "").split()]
+    manager = next((MANAGERS[i] for i in ids if i in MANAGERS), None)
+    if wsl is None:
+        from ._common import in_wsl
+        wsl = in_wsl()
+    return Platform("wsl" if wsl else "linux", f"{'WSL' if wsl else 'Linux'}: {name}", manager)
+
+
+def install_hint(plat: Platform, tool: str) -> str:
+    """The command that installs `tool` here, or a plain sentence when the system is unknown."""
+    if plat.manager in PACKAGES:
+        prefix, names = PACKAGES[plat.manager]
+        return f"{prefix} {names.get(tool, tool)}"
+    return f"install {tool} with your system's package manager"
+
+
+def needed_tools(plat: Platform) -> list[str]:
+    """The local tools: flock locks the task log's rotation (scc-task) on every platform, and in
+    WSL also the keepalive that holds WSL open for Windows-opened folders."""
+    return ["ssh", "rsync", "bash", "flock"]
 
 
 def run() -> int:
@@ -23,18 +92,19 @@ def run() -> int:
 
     print(f"scc-kit {__version__} (Python {sys.version.split()[0]}, {sys.executable})")
     print("this machine")
-    import os
-
-    from .vsix import in_wsl
-    if os.name == "nt":
+    plat = platform_info()
+    if plat.kind == "windows":
         fail("running on Windows: the kit runs inside WSL", "open a WSL terminal and run scc there")
-    elif in_wsl():
-        ok("inside WSL")
-    for tool, pkg in (("ssh", "openssh-client"), ("rsync", "rsync"), ("bash", "bash"), ("flock", "util-linux")):
+    elif plat.kind == "macos":
+        warn(f"platform: {plat.label}: not supported yet",
+             "macOS support is in preparation (scc-kit 1.3.0): use WSL or Linux until then")
+    else:
+        ok(f"platform: {plat.label}")
+    for tool in needed_tools(plat):
         if shutil.which(tool):
             ok(f"{tool} found")
         else:
-            fail(f"{tool} not found", f"sudo apt install {pkg}")
+            fail(f"{tool} not found", install_hint(plat, tool))
     if not shutil.which("uv"):
         warn("uv not found on PATH (needed to install a newer release of the kit)",
              f"curl -LsSf https://astral.sh/uv/install.sh | sh   (installed from {INSTALL_SOURCE})")

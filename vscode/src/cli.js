@@ -1,7 +1,7 @@
 // @ts-check
 'use strict';
 /**
- * Running the `scc` command (scc-kit, installed in WSL) from VS Code.
+ * Running the `scc` command (scc-kit; on Windows installed in WSL) from VS Code.
  *
  * The extension host runs on Windows (extensionKind "ui") for both kinds of window:
  * - a folder opened in Windows: commands go through `wsl.exe -e bash -lc`, started in the
@@ -74,7 +74,8 @@ function run(args, folder, timeout = 30_000) {
     cp.execFile(c.file, c.args, { cwd: c.cwd, timeout, windowsHide: true, maxBuffer: 4 << 20, env: childEnv() },
       (error, stdout, stderr) => {
         if (error && typeof error.code !== 'number') {       // it didn't run, or didn't finish: say why
-          const why = error.killed ? `no answer within ${timeout / 1000} s (WSL may still be starting; try again)`
+          const why = error.killed
+            ? `no answer within ${timeout / 1000} s${process.platform === 'win32' ? ' (WSL may still be starting; try again)' : ''}`
             : error.code === 'ENOENT' ? `${c.file} not found`
               : String(error.code || error.message);
           resolve({ code: -1, stdout: String(stdout), stderr: `${String(stderr)}\n${why}` });

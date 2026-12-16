@@ -1,6 +1,6 @@
 # SSH to the SCC
 
-Add this to `~/.ssh/config` **in WSL** (replace `YOUR_BU_LOGIN`):
+Add this to `~/.ssh/config` on this computer (**in WSL** on Windows), replacing `YOUR_BU_LOGIN`:
 
 ```
 Host scc

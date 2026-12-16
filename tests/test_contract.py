@@ -94,9 +94,23 @@ def test_the_json_the_extension_reads(tmp_path, monkeypatch, capsys):
 
 
 def test_install_lines_name_this_version():
-    """X2-17: the README and walkthrough install lines name the current release."""
-    from scc_kit import __version__
+    """X2-17: the README and walkthrough install lines name the current release's wheel, which
+    is also INSTALL_SOURCE (no git needed)."""
+    from scc_kit import INSTALL_SOURCE, __version__
     root = Path(__file__).resolve().parent.parent
-    for f in (root / "README.md", root / "vscode" / "walkthrough" / "install.md"):
-        lines = [ln for ln in f.read_text(encoding="utf-8").splitlines() if "uv tool install git+" in ln and "@v" in ln]
-        assert lines and all(f"@v{__version__}" in ln or "@vX.Y.Z" in ln for ln in lines), (f, lines)
+    wheel = f"releases/download/v{__version__}/scc_kit-{__version__}-py3-none-any.whl"
+    assert INSTALL_SOURCE.endswith(wheel)
+    files = [root / "README.md", *sorted((root / "vscode" / "walkthrough").glob("install*.md"))]
+    assert len(files) >= 3
+    for f in files:
+        text = f.read_text(encoding="utf-8")
+        assert wheel in text, f
+        # every install of the kit, in a command line or in prose, names this release's wheel or
+        # a placeholder: a leftover `uv tool install git+…@v1.2.0` fails here
+        sources = [s for s in re.findall(r"uv tool install (?:--\S+ )*([^\s`)]+)", text)
+                   if "scc-kit" in s or "scc_kit" in s]
+        assert sources, f
+        stale = [s for s in sources if not (wheel in s or "vX.Y.Z/scc_kit-X.Y.Z" in s or "<version>" in s)]
+        assert not stale, (f, stale)
+    ext = (root / "vscode" / "src" / "extension.js").read_text(encoding="utf-8")
+    assert "releases/download/v${v}/scc_kit-${v}-py3-none-any.whl" in ext     # the extension's default

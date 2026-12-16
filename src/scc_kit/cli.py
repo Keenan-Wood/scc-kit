@@ -1,4 +1,4 @@
-"""The `scc` command: prepare, submit and track BU SCC batch jobs (run it inside WSL)."""
+"""The `scc` command: prepare, submit and track BU SCC batch jobs (run it in WSL on Windows, or on Linux)."""
 from __future__ import annotations
 
 import argparse

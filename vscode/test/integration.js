@@ -1,4 +1,7 @@
 // Integration test: runs inside VS Code's real extension host (no npm needed).
+//   node vscode/test/run-local.js [SCRATCH]     (the VS Code installed here: does all of the below)
+//   xvfb-run -a node vscode/test/run-ci.js      (CI: a downloaded VS Code)
+// By hand:
 //   code --extensionDevelopmentPath=<repo>/vscode --extensionTestsPath=<repo>/vscode/test/integration.js \
 //        --user-data-dir <scratch>/udd --extensions-dir <scratch>/ext --disable-extensions \
 //        --disable-workspace-trust <project>

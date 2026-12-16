@@ -1,4 +1,4 @@
-# scc-kit: BU SCC batch jobs from WSL and VS Code
+# scc-kit: BU SCC batch jobs from WSL, Linux and VS Code
 
 `scc-kit` gives you the `scc` command, and a VS Code extension (**SCC Jobs**) as its front end. With them you can:
 - make job scripts, from a Python function, a command, or a template;
@@ -25,15 +25,44 @@ scc-kit is an independent tool: it isn't made, supported or endorsed by Boston U
 
 ## Install (once per computer)
 
-The kit runs inside **WSL** (Ubuntu on Windows). It needs `ssh`, `rsync` and a single SSH session that every command shares. Git Bash and Windows OpenSSH don't work, and neither does a Windows Python.
+The kit runs in a Linux shell: on Windows inside **WSL** (Ubuntu on Windows), or on a **Linux** computer directly. It needs `ssh`, `rsync` and a single SSH session that every command shares. (macOS support is in preparation.)
 
-1. **Tools, in a WSL terminal:**
+### Windows (WSL)
+
+Git Bash and Windows OpenSSH don't work, and neither does a Windows Python: everything below runs in a WSL terminal.
+
+1. **Tools:**
    ```bash
    sudo apt install openssh-client rsync
    curl -LsSf https://astral.sh/uv/install.sh | sh        # uv; open a new terminal afterwards
    ```
+2. **SSH** and 3. **the scc command:** as in [Then, everywhere](#then-everywhere) below, in WSL. `scc extension install` installs the extension into Windows VS Code.
 
-2. **SSH.** Add this to `~/.ssh/config` in WSL, replacing `YOUR_BU_LOGIN`:
+**Opening projects.** Either way works:
+- **Through WSL** (**WSL: Reopen Folder in WSL**). This is recommended.
+- **In Windows.** The extension then runs `scc` through `wsl.exe`. It also starts a small keepalive, so WSL doesn't stop, and take the SSH session and the watcher with it, when no WSL window is open.
+- In either case, keep the project on a Windows drive or in WSL as you prefer. A cloud-synced folder (Dropbox, OneDrive) is fine for Public and Internal data, but not for a `/restricted/` project: its fetched results are Confidential too ([Data on the SCC](#data-on-the-scc)).
+
+### Linux
+
+1. **Tools,** with your distribution's package manager (`scc doctor` names the right command later):
+
+   | Distribution | Command |
+   |---|---|
+   | Debian, Ubuntu | `sudo apt install openssh-client rsync` |
+   | Fedora, RHEL | `sudo dnf install openssh-clients rsync` |
+   | Arch | `sudo pacman -S openssh rsync` |
+   | openSUSE | `sudo zypper install openssh rsync` |
+
+   Then uv: `curl -LsSf https://astral.sh/uv/install.sh | sh`, and **open a new terminal**, so `~/.local/bin` is on PATH.
+2. **SSH** and 3. **the scc command:** as below.
+- **VS Code** from Microsoft's `.deb` or `.rpm`, or the Snap. The Flatpak is sandboxed: the extension would get the sandbox's `bash`, `ssh` and `rsync` instead of yours.
+- **If VS Code says `scc` isn't installed,** set **`scc.cliPath`** to `~/.local/bin/scc` (written out as `/home/you/.local/bin/scc`). This happens when your `~/.bash_profile` doesn't read `~/.profile`, where uv's installer puts `~/.local/bin`.
+- **Remote windows:** the extension stays quiet in Remote-SSH, Dev Container and Codespaces windows. `scc` runs on the computer in front of you, which keeps the SSH session to the SCC; install the kit there, not on a machine you reach through VS Code.
+
+### Then, everywhere
+
+2. **SSH.** Add this to `~/.ssh/config` (in WSL, on Windows), replacing `YOUR_BU_LOGIN`:
    ```
    Host scc
        HostName scc1.bu.edu
@@ -50,24 +79,19 @@ The kit runs inside **WSL** (Ubuntu on Windows). It needs `ssh`, `rsync` and a s
    - **The last three lines:** without them, a connection that was silently dropped (by sleep, the network or a VPN change) hangs the next command for about 15 minutes.
    - **Off campus:** connect to the BU VPN first.
 
-3. **The scc command and the extension.** Installed from a GitHub release (the newest is on the [Releases](https://github.com/Keenan-Wood/scc-kit/releases) page):
+3. **The scc command and the extension,** from a GitHub release (the newest is on the [Releases](https://github.com/Keenan-Wood/scc-kit/releases) page):
    ```bash
-   uv tool install git+https://github.com/Keenan-Wood/scc-kit@v1.2.0
-   scc extension install          # the matching SCC Jobs extension, into Windows VS Code
+   uv tool install https://github.com/Keenan-Wood/scc-kit/releases/download/v1.2.1/scc_kit-1.2.1-py3-none-any.whl
+   scc extension install          # the matching SCC Jobs extension, into VS Code
    scc doctor                     # checks the tools, the SSH block and the rest
    ```
-   - `uv tool install` gives `scc` its own Python environment, and puts the command in `~/.local/bin`.
+   - `uv tool install` gives `scc` its own Python environment, and puts the command in `~/.local/bin`. It installs the release's wheel, the file the release workflow built and attested ([Developing the kit](#developing-the-kit)); no git is needed.
    - Reload any open VS Code windows (**Developer: Reload Window**).
    - VS Code also offers a **Get started with SCC Jobs** walkthrough that covers these steps.
 
-**Opening projects.** Either way works:
-- **Through WSL** (**WSL: Reopen Folder in WSL**). This is recommended.
-- **In Windows.** The extension then runs `scc` through `wsl.exe`. It also starts a small keepalive, so WSL doesn't stop, and take the SSH session and the watcher with it, when no WSL window is open.
-- In either case, keep the project on a Windows drive or in WSL as you prefer. A cloud-synced folder (Dropbox, OneDrive) is fine for Public and Internal data, but not for a `/restricted/` project: its fetched results are Confidential too ([Data on the SCC](#data-on-the-scc)).
-
 ## Set up a project
 
-In the project folder (WSL terminal), or with **SCC: Set Up Project** in VS Code:
+In the project folder (in a terminal: WSL's on Windows), or with **SCC: Set Up Project** in VS Code:
 ```bash
 scc init
 ```
@@ -239,7 +263,7 @@ Raise `limits.max_hrt` only after checking your buy-in group's time limits. The 
 VS Code's own settings for the extension (**Settings → SCC Jobs**):
 - `scc.notifications`: `all`, `failures` or `off`;
 - `scc.autoStartWatcher`;
-- `scc.cliPath`: if `scc` isn't on WSL's login PATH;
+- `scc.cliPath`: if `scc` isn't on the login shell's PATH (WSL's, on Windows);
 - `scc.installSource`.
 
 ## Commands
@@ -506,6 +530,7 @@ Uploaded files can't be written by your group or others on the SCC (`--chmod=go-
 
 - **Short sleep:** the watcher keeps running in WSL, but the SSH session usually dies. The watcher records the session as closed: the status bar turns amber (`log in`) and the dashboard says so. Click **Open session** once. It logs in, catches up on whatever finished, and makes sure the watcher runs.
 - **Restart, or WSL shut down:** when the extension sees active jobs and no watcher, it restarts the watcher (at most once every 10 minutes; `scc.autoStartWatcher`). Without the extension, run `scc watch --start` or `scc session`.
+- **Logging out (Linux):** a desktop logout may stop the watcher with the rest of your session. Jobs keep running on the SCC; at the next login the extension restarts the watcher, or `scc session` catches up.
 
 ## Cancelling a job
 
@@ -534,9 +559,9 @@ The ⊘ button in the job list, the **Cancel** link in the hover, **SCC: Cancel 
 
 ## Upgrading
 
-Installs are pinned to a release tag, so nothing changes until you choose a newer release from the [Releases](https://github.com/Keenan-Wood/scc-kit/releases) page:
+Installs come from a release's wheel, so nothing changes until you choose a newer release from the [Releases](https://github.com/Keenan-Wood/scc-kit/releases) page:
 ```bash
-uv tool install --force git+https://github.com/Keenan-Wood/scc-kit@vX.Y.Z   # the scc command
+uv tool install --force https://github.com/Keenan-Wood/scc-kit/releases/download/vX.Y.Z/scc_kit-X.Y.Z-py3-none-any.whl
 scc extension install          # the matching extension (VS Code also offers this when they differ)
 scc init                       # in each project: refreshes the scc-jobs skill, the guard hook and the permissions
 ```
@@ -572,14 +597,14 @@ vscode/            the extension (plain JavaScript, no build step); test/ has un
 tests/             pytest suite
 hatch_build.py     packages vscode/ into the wheel as scc_kit/data/scc-jobs.vsix
 ```
-- **Tests**, in WSL from the repo root:
+- **Tests**, in WSL or on Linux, from the repo root:
   - `uv run --group dev python -m pytest`;
   - `node vscode/test/model.test.js`;
-  - the VS Code integration test: see the header of `vscode/test/integration.js`.
-- **Continuous integration:** on every push and pull request: pytest (Python 3.11 and 3.13), mypy, the extension's unit tests and `tsc --checkJs`, ruff, shellcheck (every level), actionlint, zizmor, a Windows job, and the VS Code integration test. The Python dev tools are locked in `uv.lock`, and the other tools pinned to exact versions.
+  - the VS Code integration test: `node vscode/test/run-local.js` runs it in the VS Code installed on your computer (see the header of `vscode/test/integration.js`).
+- **Continuous integration:** on every push and pull request: pytest (Python 3.11 and 3.13), mypy, the extension's unit tests and `tsc --checkJs`, ruff, shellcheck (every level), actionlint, zizmor, a Windows job, the VS Code integration test, and a macOS job (informational until macOS support lands). The Python dev tools are locked in `uv.lock`, and the other tools pinned to exact versions.
 - **Building:** `uv build`.
-- **Releasing:** set `__version__` in `src/scc_kit/__init__.py`, add a CHANGELOG entry, update the `@vX.Y.Z` in the README's and the walkthrough's install lines (a test checks them), tag `vX.Y.Z` and push. The release workflow tests and builds with a read-only token, then a second job attests the files' provenance and publishes the release with the wheel, the source archive, the VSIX and `SHA256SUMS`.
-- **The install source** is `git+https://github.com/Keenan-Wood/scc-kit@v<version>`: `INSTALL_SOURCE` in `src/scc_kit/__init__.py`, and the extension's default when `scc.installSource` is empty. Installs never follow the default branch.
+- **Releasing:** set `__version__` in `src/scc_kit/__init__.py`, add a CHANGELOG entry, update the version in the install lines of the README and of the walkthrough's `install-*.md` pages (`…/download/vX.Y.Z/scc_kit-X.Y.Z-py3-none-any.whl`; a test checks them), tag `vX.Y.Z` and push. The release workflow tests and builds with a read-only token, then a second job attests the files' provenance and publishes the release with the wheel, the source archive, the VSIX and `SHA256SUMS`.
+- **The install source** is the release's wheel, `https://github.com/Keenan-Wood/scc-kit/releases/download/v<version>/scc_kit-<version>-py3-none-any.whl`: `INSTALL_SOURCE` in `src/scc_kit/__init__.py`, and the extension's default when `scc.installSource` is empty. It needs no git, it is the file the release workflow attests, and installs never follow the default branch. (Installing from git, `uv tool install git+https://github.com/Keenan-Wood/scc-kit@v<version>`, works too.)
 - **Workflow actions** are pinned to commit SHAs (the tag in a comment); Dependabot proposes updates to them and to `uv.lock`, after a week's cooldown.
 - **Checking a download:** `gh attestation verify scc_kit-X.Y.Z-py3-none-any.whl --repo Keenan-Wood/scc-kit` (likewise the VSIX) shows it was built by this repository's release workflow from the tagged commit.
 - **The extension's ID** is `local.scc-status`, from the old SCC Status extension it replaced: keeping the ID makes `scc extension install` update that install in place instead of adding a second extension. Its display name is SCC Jobs. It isn't on the Marketplace, so the `local` publisher is never shown to anyone.

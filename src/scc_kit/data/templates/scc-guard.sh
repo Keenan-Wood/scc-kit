@@ -271,7 +271,10 @@ check_words() { # DEPTH WORD... : one simple command
         check_scc "${w[@]:i+1}"; return 0;;
       *)
         [[ -n ${base%.exe} ]] || return 0                  # "" or a folder: not a command we know
-        if [[ $base == *'$'* ]]; then                      # $CMD, ${a}h, "$(which scc)"
+        # $CMD, ${a}h, "$(which scc)"; a name cut from inside a substitution at its last /,
+        # which keeps the ), } or ` that closes it: "$(command -v ~/bin/scc)", ${X:-/bin/scc},
+        # {ssh,scc}; and a glob: ~/bin/sc?, scc-sub* ([ and [[ are the test commands)
+        if [[ $base == *['$)}`?*[']* && $base != '[' && $base != '[[' ]]; then
           ask "its command name is made at run time"; return 0
         fi
         [[ $BLOCKED == *" ${base%.exe} "* ]] && block "${base%.exe}"

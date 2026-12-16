@@ -55,7 +55,7 @@
       { "command": "scc.openSettings", "title": "Open Settings", "category": "SCC" },
       { "command": "scc.showSettings", "title": "Show Settings", "category": "SCC" },
       { "command": "scc.doctor", "title": "Check Setup", "category": "SCC" },
-      { "command": "scc.installCli", "title": "Install the scc Command (WSL)", "category": "SCC" }
+      { "command": "scc.installCli", "title": "Install the scc Command", "category": "SCC" }
     ],
     "menus": {
       "editor/title": [
@@ -126,13 +126,13 @@
           "type": "string",
           "default": "",
           "scope": "application",
-          "description": "The scc command inside WSL, if it isn't on the login shell's PATH (e.g. /home/you/.local/bin/scc). Empty: scc. A user setting only: a workspace can't change which program runs."
+          "description": "The scc command, if it isn't on the login shell's PATH (e.g. /home/you/.local/bin/scc; on Windows, the path inside WSL). Empty: scc. A user setting only: a workspace can't change which program runs."
         },
         "scc.installSource": {
           "type": "string",
           "default": "",
           "scope": "application",
-          "description": "Where 'SCC: Install the scc Command' gets scc-kit (uv tool install SOURCE). Empty: this version's release, git+https://github.com/Keenan-Wood/scc-kit@vVERSION. A user setting only."
+          "description": "Where 'SCC: Install the scc Command' gets scc-kit (uv tool install SOURCE). Empty: this version's release wheel, https://github.com/Keenan-Wood/scc-kit/releases/download/vVERSION/scc_kit-VERSION-py3-none-any.whl. A user setting only."
         }
       }
     },
@@ -144,16 +144,25 @@
         "steps": [
           {
             "id": "install",
+            "when": "isWindows",
             "completionEvents": ["onCommand:scc.installCli"],
             "title": "Install the scc command in WSL",
-            "description": "The kit runs inside WSL (ssh, rsync, the SSH session).\n[Install it](command:scc.installCli)",
-            "media": { "markdown": "walkthrough/install.md" }
+            "description": "On Windows the kit runs inside WSL (ssh, rsync, the SSH session).\n[Install it](command:scc.installCli)",
+            "media": { "markdown": "walkthrough/install-wsl.md" }
+          },
+          {
+            "id": "install-linux",
+            "when": "isLinux",
+            "completionEvents": ["onCommand:scc.installCli"],
+            "title": "Install the scc command",
+            "description": "ssh and rsync from your distribution, then uv and the scc command.\n[Install it](command:scc.installCli)",
+            "media": { "markdown": "walkthrough/install-linux.md" }
           },
           {
             "id": "ssh",
             "completionEvents": ["onCommand:scc.doctor"],
             "title": "Set up SSH to the SCC",
-            "description": "One Host block in WSL's ~/.ssh/config lets every command reuse one login.\n[Check setup](command:scc.doctor)",
+            "description": "One Host block in ~/.ssh/config (WSL's, on Windows) lets every command reuse one login.\n[Check setup](command:scc.doctor)",
             "media": { "markdown": "walkthrough/ssh.md" }
           },
           {

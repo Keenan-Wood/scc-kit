@@ -2,7 +2,7 @@
 'use strict';
 /**
  * SCC Jobs: the VS Code side of scc-kit. It shows the job record (.scc/jobs.json) in the
- * status bar and runs the `scc` command (installed in WSL) for everything else: its tasks
+ * status bar and runs the `scc` command (installed in WSL on Windows) for everything else: its tasks
  * (type "scc") and commands need no .vscode/tasks.json. It never writes the record itself.
  */
 const vscode = require('vscode');
@@ -13,7 +13,10 @@ const cli = require('./cli');
 const POLL_MS = 30_000;         // re-render relative times; re-check files in case events were missed
 const CONFIG_MS = 600_000;      // re-read the settings (polling rates) at least this often
 const DEBOUNCE_MS = 250;
-const REPO = 'git+https://github.com/Keenan-Wood/scc-kit';   // installs use the tag of this version
+const REPO = 'git+https://github.com/Keenan-Wood/scc-kit';   // a source checkout installs the default branch
+// a release installs its own wheel: the attested file, and no git needed
+const wheelUrl = (/** @type {string} */ v) =>
+  `https://github.com/Keenan-Wood/scc-kit/releases/download/v${v}/scc_kit-${v}-py3-none-any.whl`;
 const decoder = new TextDecoder();
 
 /**
@@ -318,9 +321,9 @@ async function activate(context) {
   function installCli() {
     const mine = String(context.extension.packageJSON.version);
     const source = String(vscode.workspace.getConfiguration('scc').get('installSource', '')
-      || (mine.endsWith('-dev') ? REPO : `${REPO}@v${mine}`));       // a source checkout: no release tag
+      || (mine.endsWith('-dev') ? REPO : wheelUrl(mine)));            // a source checkout: no release
     if (!/^(git\+(https|ssh|file):\/\/|https:\/\/)[A-Za-z0-9._~:/@%+=-]+$|^[A-Za-z0-9._-]+(==[A-Za-z0-9.]+)?$/.test(source)) {
-      return void vscode.window.showErrorMessage(`SCC: scc.installSource '${source}' isn't a git+https:// URL or a package name.`);
+      return void vscode.window.showErrorMessage(`SCC: scc.installSource '${source}' isn't an https:// or git+https:// URL, or a package name.`);
     }
     const term = process.platform === 'win32' && !(home && cli.isRemoteWsl(home))
       ? vscode.window.createTerminal({ name: 'Install scc (WSL)', shellPath: cli.wslExe() })

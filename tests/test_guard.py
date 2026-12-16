@@ -178,6 +178,15 @@ ASK = [
     "a=ss; ${a}h scc",
     "$'ssh' scc",
     "\"$PY\" -m scc_kit submit jobs/x.sh",
+    "wsl.exe -e bash \"$(wslpath -a x/make-project.sh)\" p u",     # a script named at run time
+    "\"$(command -v ~/.local/bin/scc)\" fetch",                  # a / inside the substitution
+    "bash \"$(ls ~/.local/share/x/engine/scc-sub*)\" jobs/x.sh",
+    "${SCC:-/usr/bin/scc} fetch",
+    "\"`which /x/scc`\" fetch",
+    "{ssh,scc} qstat",                                           # brace expansion: ssh scc qstat
+    "~/.local/bin/sc? fetch",                                    # globs
+    "/usr/bin/ss? scc qstat",
+    "bash ~/.local/share/x/engine/scc-sub* jobs/x.sh",
     "bash <<< 'ssh scc qstat'",
     "echo 'unterminated",                                        # bash would refuse it: misread
     "make deploy ssh",                                           # tripwire: an unquoted argument
@@ -223,6 +232,17 @@ ALLOWED += [
     "~/.local/bin/uv run -q --group dev python -m pytest -q' \"$(pwd -W)\"",
     "python - <<'EOF'\nimport subprocess\nsubprocess.run(['ls'])\nEOF",
     "x=$(date); echo \"$x\"",
+    "\"$(git rev-parse --show-toplevel)/scripts/lint.sh\" -q",     # only the folder is made at run time
+    "\"${HOME}/bin/tool\" --help",
+    "[ -d x ] && ls x/*.sh",                                     # the test commands; globs as data
+    "[[ $f == *.sh ]] && echo \"$f\"",
+    "f() { ls; }; { echo a; } > out.txt",
+    # the extension's integration test runs without a prompt (CLAUDE.md's checks)
+    "node vscode/test/run-local.js",
+    "node vscode/test/run-local.js \"$TMP/it1\"",
+    "node vscode/test/run-local.js C:/Users/me/AppData/Local/Temp/it1 && echo done",
+    "xvfb-run -a node vscode/test/run-ci.js",
+    "MSYS_NO_PATHCONV=1 wsl.exe --cd \"$(pwd -W)\" -e bash vscode/test/make-project.sh \"$W/proj\" \"$W/udd\"",
 ]
 
 

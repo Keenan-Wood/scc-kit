@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.1
+
+Linux, documented; installs from the release wheel.
+
+- **Linux is supported and documented.** It always worked (it is the WSL code path without the WSL parts, tested in CI); now the README, the walkthrough and `scc doctor` say so:
+  - the README's install section has a part for Windows (WSL) and one for Linux, with each distribution's packages, which VS Code package to use (not the Flatpak), and what to do if VS Code can't find `scc`;
+  - the walkthrough shows the install step for your platform;
+  - notes on logging out and on Remote-SSH windows.
+- **`scc doctor`** prints the platform ("WSL: Ubuntu 24.04", "Linux: Fedora Linux 43"), and gives install hints for apt, dnf, pacman and zypper. On macOS it says support is still in preparation.
+- **Installs from the release wheel:** `uv tool install https://github.com/Keenan-Wood/scc-kit/releases/download/vX.Y.Z/scc_kit-X.Y.Z-py3-none-any.whl`. It needs no git, and it is the file the release workflow attests. The README, the walkthrough, `scc doctor` and the extension's **Install the scc Command** use it. Installs from git still work.
+- **CI:** a macOS job (macOS 15 and the newest image, `macos-latest`; `/bin/bash` 3.2, Homebrew rsync), informational until macOS support lands in 1.3.0.
+- **The Claude Code guard** asks about a command name made at run time even when its substitution holds a path: `"$(command -v ~/.local/bin/scc)" fetch`, `${SCC:-/usr/bin/scc} fetch` and `bash "$(ls …/scc-sub*)"` were let through, because the guard read the end of the path as the name. So were names made by a glob or a brace expansion (`~/.local/bin/sc? fetch`, `{ssh,scc} qstat`). `scc init` updates a project's copy.
+- **Developing:** `node vscode/test/run-local.js` runs the VS Code integration test in the installed VS Code (the project's Claude Code guard lets it run without asking).
+
 ## 1.2.0
 
 The rest of the second code review: the engine's edge cases, the job record and pools, a closer Claude Code guard, the extension, and CI hardening.
