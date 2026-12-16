@@ -51,7 +51,7 @@ jobs:
           # every level, notes included: each reviewed exception carries its own disable and reason
           uvx --from shellcheck-py==0.12.0.1 shellcheck -x src/scc_kit/data/engine/scc-{submit,preview,task,env} \
             src/scc_kit/data/engine/scc-lib.sh src/scc_kit/data/templates/*.sh src/scc_kit/data/examples/*.sh \
-            vscode/test/make-project.sh vscode/test/stub-scc
+            vscode/test/make-project.sh vscode/test/stub-scc .claude/hooks/dev-guard.sh
           uvx --from actionlint-py==1.7.12.25 actionlint .github/workflows/*.yml
           uvx zizmor@1.33.1 --offline --min-severity medium .github/workflows
       - name: Build the wheel and the VSIX
@@ -107,6 +107,27 @@ jobs:
           else:
               raise SystemExit("/usr/bin/rsync was accepted")
           EOF
+      - name: The guard's time on long commands under /bin/bash (for the record)
+        run: |
+          uv run --locked --group dev python - <<'PY'
+          import json, subprocess, time
+          line = "a line about ssh, qsub and scc submit, written to a file\n"
+          row = json.dumps({"name": "run 1", "path": "C:\\data\\1", "note": 'a "quoted" word'}) + "\n"
+          out = []
+          for label, unit in (("text", line), ("JSON", row)):        # few escapes; one every few bytes
+              for kb in (8, 24, 64, 120):
+                  body = unit * (kb * 1024 // len(unit))                # whole lines: the heredoc closes
+                  payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": f"cat > f <<'EOF'\n{body}EOF\nls"}})
+                  t = time.time()
+                  try:
+                      r = subprocess.run(["/bin/bash", "src/scc_kit/data/templates/scc-guard.sh"], input=payload,
+                                         text=True, capture_output=True, timeout=120)
+                      rc = r.returncode
+                  except subprocess.TimeoutExpired:
+                      rc = "timeout"
+                  out.append(f"{label} {kb} KB: {time.time() - t:.1f} s (exit {rc})")
+          print("::notice title=guard timing::" + "; ".join(out))
+          PY
       - name: pytest, with /bin/bash and Homebrew rsync
         # only rsync's folder goes first on PATH, so bash stays /bin/bash
         run: PATH="$(brew --prefix rsync)/bin:$PATH" uv run --locked --group dev python -m pytest -q -rfE --junitxml=pytest-report.xml

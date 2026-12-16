@@ -1,6 +1,7 @@
 """The Claude Code guard hook (templates/scc-guard.sh): blocks commands that reach the SCC,
 however they're spelled, and lets everything else through (review S-1)."""
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -305,6 +306,103 @@ def test_a_large_command_is_checked_in_time():
     assert r.returncode == 2 or decision(r) == "ask"            # the ssh after it is never let through
     r = guard(f"cat > notes.md <<'EOF'\n{body[:20000]}EOF\nls")  # under the limit (24 KB on bash 3.2)
     assert r.returncode == 0 and decision(r) == "", r.stdout     # parsed: the body is data
+
+
+@needs_bash
+def test_the_repos_dev_guard_never_prompts_and_lets_nothing_through(tmp_path):
+    """.claude/hooks/dev-guard.sh (this repository's hook while developing the kit): the guard's
+    blocks stand, and what it would ask about is blocked too (PowerShell commands included)."""
+    root = HOOK.parents[4]
+    dev = root / ".claude" / "hooks" / "dev-guard.sh"
+
+    def run(command=None, tool="Bash", raw=None, project=root):
+        payload = raw if raw is not None else json.dumps({"tool_name": tool, "tool_input": {"command": command}})
+        return subprocess.run([BASH, str(dev)], input=payload, capture_output=True, text=True, encoding="utf-8",
+                              env={**os.environ, "CLAUDE_PROJECT_DIR": str(project)})
+    for command in BLOCKED[:20] + ["wsl.exe -e uv run scc submit jobs/x.sh"]:
+        r = run(command)
+        assert r.returncode == 2 and "SCC kit guard" in r.stderr and r.stdout == "", (command, r.returncode, r.stderr)
+    for command in ASK:
+        r = run(command)
+        assert r.returncode == 2 and "where the guard would ask" in r.stderr and r.stdout == "", (command, r.stderr)
+        assert '\\"' not in r.stderr, r.stderr                        # the reason's JSON escapes undone
+    for command in ALLOWED[:20]:
+        r = run(command)
+        assert r.returncode == 0 and r.stdout == r.stderr == "", (command, r.stdout, r.stderr)
+    assert run("ssh scc qstat", tool="PowerShell").returncode == 2
+    assert run("Get-ChildItem", tool="PowerShell").returncode == 0
+    assert run(raw="not json").returncode == 2
+    other = tmp_path / "repo"                                         # a copy, so the switch is its own
+    (other / HOOK.relative_to(root)).parent.mkdir(parents=True)
+    shutil.copy(HOOK, other / HOOK.relative_to(root))
+    (other / ".claude").mkdir()
+    r = run("$(which scc) submit jobs/x.sh", project=other)
+    assert r.returncode == 2 and "would ask" in r.stderr
+    (other / ".claude" / "full-guard").touch()                        # the switch to the full guard
+    r = run("$(which scc) submit jobs/x.sh", project=other)
+    assert r.returncode == 0 and '"ask"' in r.stdout, r.stdout         # its prompt, as in users' projects
+    r = run("$(which scc) submit jobs/x.sh", project=tmp_path / "none")
+    assert r.returncode == 2 and "guard failed" in r.stderr, r.stderr  # no guard there: stopped
+
+
+AWKS = sorted({p for p in map(shutil.which, ("awk", "mawk", "gawk", "nawk", "original-awk")) if p})
+
+
+@pytest.mark.skipif(not AWKS, reason="needs awk")
+@pytest.mark.parametrize("awk", AWKS)
+def test_the_awk_unescaping_matches_the_bash_one(awk, tmp_path):
+    """Under bash 3.2 the guard undoes the JSON escapes with awk (bash 3.2's ${s//a/b} is
+    quadratic); the result must be the bash replacements', escape for escape."""
+    import random
+    import re
+    prog = tmp_path / "unescape.awk"                     # a file: no command-line quoting on Windows
+    prog.write_text(re.search(r"LC_ALL=C awk '\n([^']*)'", HOOK.read_text(encoding="utf-8")).group(1))
+
+    def bash_way(s):                                    # the ${s//a/b} chain, in Python
+        s = s.replace("\\\\", "\x01")
+        for a, b in (("\\n", "\n"), ("\\t", "\t"), ("\\r", "\r"), ('\\"', '"'), ("\\/", "/"),
+                     ("\\b", " "), ("\\f", " ")):
+            s = s.replace(a, b)
+        return re.sub(r"\\u[0-9a-fA-F]{4}", " ", s).replace("\x01", "\\")
+    rnd = random.Random(7)
+    alphabet = ['\\', '"', "/", "n", "t", "u", "0", "0", "7", "e", "f", "b", "a", " ", "\n", "\t", "\x01", "\x07", "é"]
+    bodies = [r'echo \"a\\\\\" ; ssh \/x\u0007\t\b\f\r\n end', r"\\\\n \\\\u0041 \x41 \' \u00zz"]
+    for _ in range(200):
+        text = "".join(rnd.choice(alphabet) for _ in range(rnd.randrange(1, 40)))
+        bodies.append(json.dumps(text, ensure_ascii=rnd.random() < 0.5)[1:-1])
+    for body in bodies:
+        r = subprocess.run([awk, "-f", str(prog)], input=body.encode(), capture_output=True, env={**os.environ, "LC_ALL": "C"})
+        assert r.returncode == 0 and r.stdout.decode("utf-8", "surrogateescape") == bash_way(body), body
+
+
+@needs_bash
+def test_a_long_command_full_of_escapes_is_checked_in_time():
+    """A heredoc writing JSON: an escape every few bytes (a quadratic unescaping took minutes)."""
+    import time
+    data = json.dumps([{"name": f"run {i}", "path": f"C:\\data\\{i}", "note": 'a "quoted" word'} for i in range(1500)])
+    cmd = f"cat > runs.json <<'EOF'\n{data}\nEOF\nssh scc qstat"
+    assert len(json.dumps(cmd)) > 120_000
+    t0 = time.time()
+    r = guard(cmd)
+    took = time.time() - t0
+    assert r.returncode == 2 or decision(r) == "ask"            # the ssh after it is never let through
+    assert took < 10, f"{len(cmd)} bytes took {took:.1f} s"
+
+
+@needs_bash
+def test_json_escapes_are_read_as_the_command_has_them():
+    """The command's JSON escapes are undone as Claude Code made them (bash 4+: a chain of
+    whole-string replacements; bash 3.2: the same in awk): cases where a wrong reading would
+    change the answer."""
+    def raw(body):
+        payload = '{"tool_name": "Bash", "tool_input": {"command": "' + body + '"}}'
+        return subprocess.run([BASH, str(HOOK)], input=payload, capture_output=True, text=True, encoding="utf-8")
+    assert raw(r"\/usr\/bin\/ssh scc qstat").returncode == 2                  # \/ is /
+    assert raw(r'echo \"a\\\\\" ; ssh scc qstat').returncode == 2             # echo "a\\" ; ssh ...
+    r = raw(r'echo \"ssh scc\\\" still quoted\"')                             # echo "ssh scc\" still quoted"
+    assert r.returncode == 0 and decision(r) == "", r.stdout
+    r = raw(r"ls\u0007\t-la\r\nls \\\\x")                                     # controls, tab, CR, newline, \\
+    assert r.returncode == 0 and decision(r) == "", r.stdout
 
 
 @needs_bash

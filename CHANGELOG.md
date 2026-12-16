@@ -13,6 +13,8 @@ macOS (preview), so far: the engine and the guard on macOS's own bash and tools,
 - **rsync 3 or later is required, and the kit finds it** (`scc_kit/tools.py`): the new setting `tools.rsync` (or `SCC_TOOLS_RSYNC`), then `rsync` on PATH, then Homebrew's and MacPorts' folders. A macOS login shell puts Apple's rsync first; it rejects the uploads' `-s`. Without rsync 3, every command that runs rsync (preview, submit, session, queue, fetch, cancel) stops before contacting the SCC: "Apple's rsync can't do this: brew install rsync". `tools.rsync` is yours only: a project's settings file can't set it.
 - **Tests:** a healthy and a hung SSH session (the watchdog), local envs and macOS metadata kept home, the env key equal to the lockfile's SHA-256, the rsync search and refusals. The `scc-env` tests run on Linux only: `scc-env` runs on the SCC.
 - **CI:** the macOS job reports its results as annotations (readable without a GitHub sign-in), and probes macOS's own rsync (refused) and Homebrew's (found).
+- **The guard reads long commands in time under bash 3.2:** there it undoes the command's JSON escapes with awk, which makes the same replacements in linear time (bash 3.2's `${s//a/b}` is quadratic: a 64 KB command took over 30 s on macOS, the hook's whole time).
+- **Developing:** this repository's own hook (`.claude/hooks/dev-guard.sh`) runs the guard without prompts: its blocks stand, and what it would ask about is blocked too. For live testing, `.claude/full-guard` switches it to the full guard (CLAUDE.md).
 
 ## 1.2.1
 

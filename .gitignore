@@ -11,5 +11,8 @@ src/scc_kit/data/scc-jobs.vsix
 # the old scc-vscode-kit layout, kept locally for reference (safe to delete)
 legacy/
 .scc/
+# your own Claude Code settings here, and the switch to the full guard for live testing (CLAUDE.md)
+.claude/settings.local.json
+.claude/full-guard
 node_modules/
 .vscode-test/

@@ -518,13 +518,24 @@ json_command() { # the "command" string of the hook's JSON input, unescaped
   local input=$1 re='"command"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)"' s
   [[ $input =~ $re ]] || return 1
   s=${BASH_REMATCH[1]}
-  if [[ $s == *\\* ]]; then                              # whole-string replacements: fast
-    s=${s//\\\\/$'\001'}
-    s=${s//\\n/$'\n'}; s=${s//\\t/$'\t'}; s=${s//\\r/$'\r'}
-    s=${s//\\\"/\"}; s=${s//\\\//\/}; s=${s//\\b/ }; s=${s//\\f/ }
-    while [[ $s =~ \\u[0-9a-fA-F]{4} ]]; do s=${s//"${BASH_REMATCH[0]}"/ }; done   # a control character
-    s=${s//$'\001'/\\}
+  [[ $s == *\\* ]] || { printf '%s' "$s"; return 0; }
+  if (( BASH_VERSINFO[0] < 4 )) && command -v awk > /dev/null 2>&1; then
+    # bash 3.2 (macOS's /bin/bash) does ${s//a/b} in time quadratic in the matches: a 64 KB
+    # command took over 30 s, the hook's whole time. awk makes the same replacements, in the
+    # same order, in linear time. (The \001 goes back as "\\", one backslash in every awk.)
+    printf '%s' "$s" | LC_ALL=C awk '
+      NR > 1 { printf "\n" }
+      { gsub(/\\\\/, "\001"); gsub(/\\n/, "\n"); gsub(/\\t/, "\t"); gsub(/\\r/, "\r")
+        gsub(/\\"/, "\""); gsub(/\\\//, "/"); gsub(/\\b/, " "); gsub(/\\f/, " ")
+        gsub(/\\u[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]/, " ")
+        gsub(/\001/, "\\"); printf "%s", $0 }' || return 1      # awk failed: unreadable, blocked
+    return 0
   fi
+  s=${s//\\\\/$'\001'}                                   # whole-string replacements: fast in bash 4+
+  s=${s//\\n/$'\n'}; s=${s//\\t/$'\t'}; s=${s//\\r/$'\r'}
+  s=${s//\\\"/\"}; s=${s//\\\//\/}; s=${s//\\b/ }; s=${s//\\f/ }
+  while [[ $s =~ \\u[0-9a-fA-F]{4} ]]; do s=${s//"${BASH_REMATCH[0]}"/ }; done   # a control character
+  s=${s//$'\001'/\\}
   printf '%s' "$s"
 }
 

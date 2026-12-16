@@ -5,7 +5,8 @@ This repo is the `scc-kit` package (the `scc` command) and the SCC Jobs VS Code 
 ## Safety
 - Never run ssh, scp, sftp, rsync to a remote, qsub or qdel, and never run the `scc` commands that contact the SCC or change a job record (`submit`, `session`, `queue`, `fetch`, `cancel`, `watch`, `keepalive`, `cluster`, `task` with any of these). Not through `python -m scc_kit`, `uvx` or `wsl` either. Real submits are mine.
 - Tests use scratch projects and a stub `scc` (`vscode/test/stub-scc`); keep it that way. Tests that capture remote commands stub `ssh` and `rsync` on PATH (`tests/test_remote_commands.py`) and point the Host at 192.0.2.1.
-- `.claude/settings.json` runs the guard hook (`src/scc_kit/data/templates/scc-guard.sh`) on every Bash command here too. If it blocks something harmless, fix the hook (with a test in `tests/test_guard.py`), don't route around it.
+- `.claude/settings.json` runs the guard (`src/scc_kit/data/templates/scc-guard.sh`) on every Bash command here too, through `.claude/hooks/dev-guard.sh`. Its blocks stand, and what it would ask about is blocked too, with its reason (PowerShell commands included): no prompts while developing, and nothing let through. When it blocks a harmless command it can't fully read (a program named by a variable, say), rewrite the command so it can; if it blocks something harmless it can read, fix the guard (with a test in `tests/test_guard.py`). Don't route around it.
+- To test the full guard live (with its prompts), create `.claude/full-guard` (git-ignored): the dev guard then runs the guard alone. Delete it to go back. A scratch project set up with `scc init` shows the guard exactly as users get it.
 - Don't write to the real `~/.config/scc/config.toml` in tests: set `SCC_USER_CONFIG` (and `XDG_CACHE_HOME`) to scratch paths.
 
 ## Layout
