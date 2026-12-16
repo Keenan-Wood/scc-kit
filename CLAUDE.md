@@ -21,10 +21,20 @@ This repo is the `scc-kit` package (the `scc` command) and the SCC Jobs VS Code 
   - `pool.py` and `run.py`: uploaded to jobs as `scc_pool.py` and `scc_run.py`; stdlib only, Python 3.8 syntax, no relative imports;
   - `_io.py`: `atomic_write` for the local side (unique temp file, fsync, symlinks kept); `_common.py`: `hrt_seconds`, `hms`, `OMP_CORES`, `JOB_NAME`, `in_wsl` (job-side files keep their own copies);
   - `doctor.py`, `vsix.py`.
-- `src/scc_kit/data/engine/`: the bash engine (scc-submit, scc-lib.sh, scc-preview, scc-task, scc-env) and the dashboard template. The CLI passes settings to it as environment variables (`Config.engine_env`, plus `SCC_ROOT`, `SCC_ENGINE`, `SCC_PY`, `SCC_KIT_VERSION`, `SCC_KIT_STAGE`).
+- `src/scc_kit/data/engine/`: the bash engine (scc-submit, scc-lib.sh, scc-preview, scc-task, scc-env) and the dashboard template. The CLI passes settings to it as environment variables (`Config.engine_env`, plus `SCC_ROOT`, `SCC_ENGINE`, `SCC_PY`, `SCC_KIT_VERSION`, `SCC_KIT_STAGE`, and `SCC_KIT_RSYNC`, the rsync 3 that `tools.find_rsync` found).
 - `src/scc_kit/data/skill/scc-jobs/`: the Claude Code skill `scc init` installs into projects (`init.write_skill`; only `@@VERSION@@` is filled in; `tests/test_skill.py` checks its frontmatter, links and examples). `src/scc_kit/data/templates/scc-guard.sh`: the PreToolUse hook `scc init` writes to `.claude/hooks/` and registers through `claude-settings.json`.
 - `vscode/`: the extension, plain JavaScript with `@ts-check` and no build step. `hatch_build.py` zips it into the wheel with the package's version.
 - `legacy/`: the old scc-vscode-kit layout, kept for reference only (git-ignored).
+
+## Shell portability (macOS)
+- The scripts that run on the user's computer must work under macOS's `/bin/bash` 3.2 and its BSD tools. These are the engine (`scc-lib.sh`, `scc-submit`, `scc-preview`, `scc-task`), the guard (`scc-guard.sh`), and `vscode/test/stub-scc` and `make-project.sh`. In them:
+  - no `${x,,}`, `${x^^}`, `mapfile`/`readarray`, `declare -A`, namerefs or other bash 4+ features;
+  - no bare `"${a[@]}"` of an array that may be empty, under `set -u` (bash before 4.4 calls it unbound): write `${a[@]+"${a[@]}"}`;
+  - no GNU-only options: `find -printf`, `sed -i` without a suffix, `\s` in sed or grep, `readlink -f`, `date -d`, `stat -c`;
+  - `timeout` and `sha256sum` only through `run_limited` and `sha256` in `scc-lib.sh`; `flock` only with a fallback, as in `scc-task`;
+  - rsync 3 is required, and the engine runs the one the CLI found.
+- The rule doesn't apply to `scc-env`, the templates or the examples. They run on the SCC (Linux, bash 4+).
+- CI's macOS job runs the suite under the real `/bin/bash` 3.2.
 
 ## Checks before calling a change done
 - `uv run --group dev python -m pytest -q` in WSL (as CI does; plain `PYTHONPATH=src` lacks tomlkit), and `uv run --group dev mypy`. `uv.lock` is committed: keep it, and change it only with `uv lock`. The tests that need bash, rsync or fcntl are skipped on Windows.

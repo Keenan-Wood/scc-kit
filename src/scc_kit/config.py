@@ -64,6 +64,8 @@ KEYS: dict[str, Key] = {
                             "user"),
     "job.target_minutes": Key(int, 30, "how long each array task of a generated job should run (10-60)",
                               "user"),
+    "tools.rsync": Key(str, "", "the rsync to run, version 3 or later (empty: found on PATH or in Homebrew's "
+                       "folders); your own settings only", "user"),
     # --- usually in the project's settings
     "remote_dir": Key(str, "", "where this project is mirrored on the SCC (under /projectnb/...)",
                       "project", "REMOTE_DIR"),
@@ -79,7 +81,7 @@ KEYS: dict[str, Key] = {
     "resume_exit": Key(int, 3, "exit status meaning 'saved its work, resubmit to continue' (0 = off)",
                        "project", "RESUME_EXIT"),
 }
-SECTIONS = ("limits", "polling", "job")
+SECTIONS = ("limits", "polling", "job", "tools")
 
 # SCC rules from BU Research Computing's documentation; the checks and the job generator apply
 # them whatever the settings say. SCC_RULES lists them with their sources for `scc doctor`;
@@ -261,6 +263,8 @@ def check(key: str, v: Any) -> str | None:
         return "expected e.g. 4G or 500M"
     if key == "job.target_minutes" and not 10 <= v <= 60:
         return "expected 10 to 60"
+    if key == "tools.rsync" and v and not v.startswith(("/", "~/")):          # a path on WSL, Linux or macOS
+        return "expected the program's full path, e.g. /opt/homebrew/bin/rsync"
     if k.type is int and v < 0:
         return "must not be negative"
     if key == "host" and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", v or ""):
@@ -295,6 +299,9 @@ def check(key: str, v: Any) -> str | None:
 # cloned repo) can send uploads to another SSH host, charge another project, or lift your
 # limits. They still apply, with a warning every time (review S-3b).
 PERSONAL = ("host", "project", "require_buyin")
+# Settings that name a program the kit runs: a project's file setting one is an error, not a
+# warning, so a repository can't choose what runs on your computer.
+USER_ONLY = ("tools.rsync",)
 
 
 def project_overrides(cfg: Config) -> list[str]:
@@ -369,6 +376,11 @@ def load(root: Path | None, env: Mapping[str, str] | None = None) -> Config:
         problem = check(key, v)
         if problem:
             cfg.errors.append(f"{cfg.origins[key]}: {key}: {problem}")
+    for key in USER_ONLY:
+        if cfg.origins[key].startswith("project "):
+            cfg.errors.append(f"{cfg.origins[key]}: {key} can be set only in your own settings: a project's "
+                              f"settings can't choose a program the kit runs. Remove it from that file (your own: "
+                              f"scc config set --user {key} PATH)")
     return cfg
 
 

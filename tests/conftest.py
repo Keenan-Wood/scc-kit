@@ -13,6 +13,10 @@ LINUX = os.name != "nt" and shutil.which("bash") and shutil.which("rsync")
 # CI: there a missing rsync must fail the run, not leave the engine untested behind green.
 needs_linux = pytest.mark.skipif(not LINUX and (os.name == "nt" or not os.environ.get("CI")),
                                  reason="needs bash, rsync and fcntl (run the tests in WSL)")
+# scc-env runs on the SCC, which is Linux: its tests run it here with GNU tools (flock, sha256sum,
+# /proc/stat) from /usr/bin:/bin. Skipped on Windows and macOS; on Linux, as needs_linux.
+needs_scc_linux = pytest.mark.skipif(sys.platform != "linux" or (not LINUX and not os.environ.get("CI")),
+                                     reason="scc-env runs on the SCC (Linux): its tests need GNU tools")
 
 MODEL = '''\
 def run_case(phi, seed, out=None):

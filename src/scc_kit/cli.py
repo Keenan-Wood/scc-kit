@@ -11,7 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import __version__, config
+from . import __version__, config, tools
 from ._common import in_wsl
 
 PKG = Path(__file__).resolve().parent
@@ -92,6 +92,11 @@ class Project:
             return err("this runs the bash engine: use scc inside WSL")
         if script == "scc-submit":          # the files submit uploads to REMOTE_DIR/.scc-kit/
             self.env["SCC_KIT_STAGE"] = str(stage_dir())
+        if args[:1] not in (("--keepalive",), ("--cluster",)):     # every other mode runs rsync
+            try:                            # for this run only: a watcher it starts finds its own
+                self.env["SCC_KIT_RSYNC"] = tools.find_rsync(self.cfg["tools.rsync"]).path
+            except tools.ToolError as e:
+                return err(f"{e}. Stopped before contacting the SCC", 2)
         return subprocess.call(["bash", str(ENGINE / script), *args], env=self.env, cwd=self.root)
 
     def export(self) -> None:
@@ -267,6 +272,8 @@ def cmd_config(a: argparse.Namespace) -> int:
     if action == "set":
         if not a.user and root is None:
             return err("no project here: use --user for your defaults, or run scc init first", 2)
+        if a.key in config.USER_ONLY and not a.user and root is not None:
+            return err(f"{a.key} is one of your own settings, never a project's: scc config set --user {a.key} VALUE", 2)
         if a.user or root is None:
             path, prefix = cfg.user_path, ""
         else:

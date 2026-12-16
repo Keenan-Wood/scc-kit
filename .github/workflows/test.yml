@@ -95,9 +95,47 @@ jobs:
         run: brew install rsync
       - name: bash is macOS's 3.2
         run: bash --version | head -1 | grep -q 'version 3\.2'
+      - name: macOS's own rsync is refused, Homebrew's found
+        run: |
+          uv run --locked --group dev python - <<'EOF'
+          from scc_kit import tools
+          print("found:", tools.find_rsync())
+          try:
+              tools.find_rsync("/usr/bin/rsync")
+          except tools.ToolError as e:
+              print("refused:", e)
+          else:
+              raise SystemExit("/usr/bin/rsync was accepted")
+          EOF
       - name: pytest, with /bin/bash and Homebrew rsync
         # only rsync's folder goes first on PATH, so bash stays /bin/bash
-        run: PATH="$(brew --prefix rsync)/bin:$PATH" uv run --locked --group dev python -m pytest -q
+        run: PATH="$(brew --prefix rsync)/bin:$PATH" uv run --locked --group dev python -m pytest -q -rfE --junitxml=pytest-report.xml
+      - name: The results as annotations
+        # Job logs need a GitHub sign-in to read; annotations don't (the check-runs API). A notice
+        # with the totals, and the failures: GitHub keeps 10 error annotations per step, so one
+        # each for the first 9 and the rest together in a tenth.
+        if: ${{ !cancelled() }}
+        run: |
+          uv run --locked --group dev python - <<'EOF'
+          import os
+          import xml.etree.ElementTree as ET
+          if not os.path.exists("pytest-report.xml"):
+              raise SystemExit("::error title=pytest::no report: pytest didn't run")
+          root = ET.parse("pytest-report.xml").getroot()
+          suite = root if root.tag == "testsuite" else root.find("testsuite")
+          esc = lambda s: s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          print("::notice title=pytest::" + ", ".join(f"{k} {suite.get(k)}" for k in ("tests", "failures", "errors", "skipped")))
+          bad = []
+          for tc in root.iter("testcase"):
+              for f in tc.findall("failure") + tc.findall("error"):
+                  text = (f.text or f.get("message") or "").strip().splitlines()
+                  lines = [x.strip() for x in text if x.startswith("E ")][:8] or [x.strip() for x in text[-8:]]
+                  bad.append(f"{tc.get('classname')}::{tc.get('name')}: " + " | ".join(lines)[:900])
+          for b in bad[:9]:
+              print("::error title=pytest::" + esc(b))
+          if bad[9:]:
+              print("::error title=pytest (the rest)::" + esc("\n".join(bad[9:])))
+          EOF
 
   extension:
     # The VS Code integration test, in a downloaded VS Code under a virtual display. The scc

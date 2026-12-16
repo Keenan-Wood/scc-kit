@@ -21,14 +21,15 @@ cd "$SCC_ROOT"
 # shellcheck source=scc-lib.sh source-path=SCRIPTDIR
 source "$SCC_ENGINE/scc-lib.sh"       # checks, upload rules, preview (local only)
 JOBS=("$SCC_PY" -m scc_kit.jobs)      # the local job record (scc_kit/jobs.py)
-# rsync: -s keeps the remote shell from reading paths (REMOTE_DIR is checked anyway); uploads
-# drop group/world write (a Windows drive reports every file as 0777)
+# rsync 3, as the CLI found it (SCC_KIT_RSYNC; macOS's own rsync rejects -s): -s keeps the remote
+# shell from reading paths (REMOTE_DIR is checked anyway); uploads drop group/world write (a
+# Windows drive reports every file as 0777)
 # shellcheck disable=SC2054  # the comma is part of the --chmod value
-RSYNC_UP=(rsync -azs --chmod=Dgo-w,Fgo-w)
+RSYNC_UP=("${SCC_KIT_RSYNC:-rsync}" -azs --chmod=Dgo-w,Fgo-w)
 
 scc_session_ok() { # close a master whose connection died, so the next ssh logs in at once
   ssh -O check "$SCC_HOST" 2>/dev/null || return 0         # no master: next ssh logs in
-  timeout "${SCC_SESSION_TIMEOUT:-20}" ssh "${SSH_OPTS[@]}" -o BatchMode=yes "$SCC_HOST" true \
+  run_limited "${SCC_SESSION_TIMEOUT:-20}" ssh "${SSH_OPTS[@]}" -o BatchMode=yes "$SCC_HOST" true \
     </dev/null >/dev/null 2>&1 && return 0
   warn "SCC session not responding (sleep or network change?); closing it - log in again"
   ssh -O exit "$SCC_HOST" 2>/dev/null || ssh -O stop "$SCC_HOST" 2>/dev/null || true
@@ -49,7 +50,7 @@ job_digest() { # SCRIPT -> a short hash of the script and the TASKS/UNITS file i
   [[ -f $s ]] || return 0
   files=("$s")
   while IFS= read -r f; do [[ -f $f ]] && files+=("$f"); done < <(companion_files "$s")   # no globbing
-  sha256sum "${files[@]}" | sha256sum | cut -c1-16
+  sha256 "${files[@]}" | sha256 - | cut -c1-16
 }
 
 plain_remote_dir() { # DIR: only plain path characters under the project spaces, no '..'
@@ -85,9 +86,9 @@ fetch() { # copy FETCH_DIRS back; fails if any rsync fails (a folder not on the 
   done < <("${JOBS[@]}" remote-dirs 2>/dev/null || true)
   for rd in "${dirs[@]}"; do
     [[ $rd == "$REMOTE_DIR" ]] || echo " (also fetching from $rd, where earlier jobs ran)"
-    for d in "${FETCH[@]}"; do
+    for d in ${FETCH[@]+"${FETCH[@]}"}; do
       mkdir -p -- "$d"
-      st=0; err=$(rsync -azs "$SCC_HOST:$rd/$d/" "$d/" 2>&1) || st=$?
+      st=0; err=$("${SCC_KIT_RSYNC:-rsync}" -azs "$SCC_HOST:$rd/$d/" "$d/" 2>&1) || st=$?
       if (( st == 0 )); then continue; fi
       if (( st == 24 )); then          # files vanished while copying (a running pool's claims)
         echo " ($d/: some files changed on the SCC while copying; the rest came back)"
@@ -315,14 +316,14 @@ fi
 kitdir=$REMOTE_DIR/.scc-kit/$SCC_KIT_VERSION
 fetch_dirs                          # made now, so a fetch finds them even if a job writes none
 mkdirs="$(printf %q "$REMOTE_DIR") $(printf %q "$kitdir")"
-for d in "${FETCH[@]}"; do mkdirs+=" $(printf %q "$REMOTE_DIR/$d")"; done
+for d in ${FETCH[@]+"${FETCH[@]}"}; do mkdirs+=" $(printf %q "$REMOTE_DIR/$d")"; done
 # shellcheck disable=SC2029  # the remote command line is built on purpose: its values are checked or %q-quoted
 ssh "${SSH_OPTS[@]}" "$SCC_HOST" "mkdir -p $mkdirs" || die "couldn't create $REMOTE_DIR on the SCC; job not submitted"
 # Credentials an older kit uploaded (before it kept them back in subfolders, or knew their
 # names) stay in remote_dir, as uploads never delete. Look for them once per kit version (E2-11).
 if [[ $(cat .scc/secrets-checked 2>/dev/null || true) != "$SCC_KIT_VERSION" ]]; then
   pats=(); for s in "${SECRETS[@]}"; do pats+=("${s%/}"); done
-  prune=(.envs .scc-kit "${FETCH[@]}")
+  prune=(.envs .scc-kit ${FETCH[@]+"${FETCH[@]}"})
   # shellcheck disable=SC2016  # the script runs on the SCC: its $ are for the remote bash
   found=$(remote_bash '
 d=$1; n=$2; shift 2
@@ -341,7 +342,7 @@ find . \( "${prune[@]}" -false \) -prune -o \( -false "${expr[@]}" \) -print 2>/
   mkdir -p .scc; echo "$SCC_KIT_VERSION" > .scc/secrets-checked
 fi
 "${RSYNC_UP[@]}" "${EXCLUDES[@]}" ./ "$SCC_HOST:$REMOTE_DIR/" || die "upload failed; job not submitted"
-for p in "${INCLUDES[@]}"; do      # ignored paths this job needs (# SCC-INCLUDE:)
+for p in ${INCLUDES[@]+"${INCLUDES[@]}"}; do      # ignored paths this job needs (# SCC-INCLUDE:)
   "${RSYNC_UP[@]}" -R "${BASE_EXCLUDES[@]}" -- "$p" "$SCC_HOST:$REMOTE_DIR/" || die "upload of $p failed; job not submitted"
 done
 "${RSYNC_UP[@]}" "$SCC_KIT_STAGE/" "$SCC_HOST:$kitdir/" || die "upload of the kit files failed; job not submitted"

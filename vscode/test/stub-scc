@@ -1,7 +1,11 @@
 #!/bin/bash
 # Stand-in for the scc command in the integration test: appends its arguments to
 # scc-calls.txt in the project folder and answers the extension's read-only queries.
-( flock 9; echo "$*" >> scc-calls.txt ) 9> scc-calls.lock     # several run at once
+if command -v flock > /dev/null; then     # several run at once: WSL's /mnt/c loses racing appends
+  ( flock 9; echo "$*" >> scc-calls.txt ) 9> scc-calls.lock
+else                                      # macOS (no flock): one short appended write stays whole
+  echo "$*" >> scc-calls.txt
+fi
 case "$1" in
   --version) echo "scc-kit 1.0.0";;
   config)

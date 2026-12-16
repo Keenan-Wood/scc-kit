@@ -300,10 +300,29 @@ def test_a_large_command_is_checked_in_time():
     body = "a line about ssh, qsub and scc submit, written to a file\n" * 1200      # ~67 KB
     t0 = time.time()
     r = guard(f"cat > notes.md <<'EOF'\n{body}EOF\nssh scc qstat")
-    assert r.returncode in (0, 2) and time.time() - t0 < 10
+    took = time.time() - t0
+    assert r.returncode in (0, 2) and took < 10, f"over the limit (tripwire only): {took:.1f} s"
     assert r.returncode == 2 or decision(r) == "ask"            # the ssh after it is never let through
-    r = guard(f"cat > notes.md <<'EOF'\n{body[:30000]}EOF\nls")
-    assert r.returncode == 0 and decision(r) == "", r.stdout     # under the limit: the body is data
+    r = guard(f"cat > notes.md <<'EOF'\n{body[:20000]}EOF\nls")  # under the limit (24 KB on bash 3.2)
+    assert r.returncode == 0 and decision(r) == "", r.stdout     # parsed: the body is data
+
+
+@needs_bash
+def test_a_command_at_the_parse_limit_is_checked_in_time():
+    """M-11: the longest command the guard parses in full (less under bash 3.2, macOS's
+    /bin/bash, which parses slower) takes well under the hook's 30 s timeout."""
+    import time
+    major = int(subprocess.run([BASH, "-c", "echo ${BASH_VERSINFO[0]}"], capture_output=True, text=True).stdout)
+    limit = 24576 if major < 4 else 65536
+    head, tail = "cat > notes.md <<'EOF'\n", "\nEOF\nls"
+    body = ("a line about ssh, qsub and scc submit, written to a file\n" * 2000)[: limit - len(head) - len(tail)]
+    cmd = head + body + tail
+    assert len(cmd) == limit
+    t0 = time.time()
+    r = guard(cmd)
+    took = time.time() - t0
+    assert r.returncode == 0 and decision(r) == "", r.stdout     # parsed: the body is data
+    assert took < 10, f"{len(cmd)} bytes took {took:.1f} s under bash {major}"
 
 
 @needs_bash

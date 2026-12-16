@@ -248,6 +248,7 @@ Any setting can go in either file. The "usual home" below is only where `scc ini
 | `job.gpu_c` | `"6.0"` | your defaults | lowest GPU compute capability for generated GPU jobs |
 | `job.mem_per_core` | `""` | your defaults | memory per core for generated jobs, e.g. `"4G"` (empty: SCC default) |
 | `job.target_minutes` | `30` | your defaults | how long each array task of a generated job should run (10–60) |
+| `tools.rsync` | `""` | your defaults only | the rsync to run, version 3 or later, as a full path (empty: the first rsync 3 on PATH or in Homebrew's folders) |
 | `remote_dir` | `""` | project | where this project is mirrored on the SCC: a plain path under /projectnb, /project or /restricted (letters, digits, `. _ + - /`) |
 | `job_name` | `""` | project | default job name (-N) for this project |
 | `fetch_dirs` | `["results", "logs"]` | project | top-level folders copied back from the SCC (and never uploaded); no spaces, `.` or `..` |
@@ -256,7 +257,7 @@ Any setting can go in either file. The "usual home" below is only where `scc ini
 | `upload_warn_mb` | `500` | project | warn when the upload set is larger than this |
 | `resume_exit` | `3` | project | exit status meaning "saved its work, resubmit to continue" (0 = off) |
 
-`host`, `project`, `require_buyin` and `limits.*` are yours: if a project's own settings file sets them (for example a repository you cloned), every command that reaches the SCC says so, and `scc doctor` lists them.
+`host`, `project`, `require_buyin` and `limits.*` are yours: if a project's own settings file sets them (for example a repository you cloned), every command that reaches the SCC says so, and `scc doctor` lists them. `tools.rsync` names a program the kit runs, so a project's settings file can't set it at all: every command refuses it there.
 
 Raise `limits.max_hrt` only after checking your buy-in group's time limits. The SCC's own limits apply whatever it says: h_rt up to 720 hours on shared nodes and 48 hours for GPU jobs, and most buy-in nodes run other groups' jobs only up to 12 hours.
 
@@ -453,7 +454,7 @@ If a data file of yours has one of these names, rename it, or the job won't see 
 
 Each submit mirrors the project to `remote_dir`, except for:
 - what `.sccignore` lists;
-- the built-in exclusions: `.git/`, every Python environment, `__pycache__/`, `node_modules/`, `.claude/`, `.vscode/`, `.scc/`, and credentials and keys ([above](#data-on-the-scc));
+- the built-in exclusions: `.git/`, every Python environment, `__pycache__/`, `node_modules/`, `.claude/`, `.vscode/`, `.scc/`, macOS's `.DS_Store` and `._*` files, and credentials and keys ([above](#data-on-the-scc));
 - the fetch folders at the top of the project (`results/`, `logs/`; a `src/pkg/results/` folder of code is uploaded).
 
 Uploaded files can't be written by your group or others on the SCC (`--chmod=go-w`), whatever a Windows drive reports. rsync sends only what changed, but **uploads never delete anything on the SCC**. Keep large or unneeded paths out from the start.

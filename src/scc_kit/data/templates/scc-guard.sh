@@ -40,6 +40,7 @@ HARD_RE='(^|[^A-Za-z0-9_.-])(ssh|scp|sftp|sshfs|rsync|sshpass|autossh|mosh|qsub|
 HARD_RE+='|(^|[^A-Za-z0-9_.-])(scc|scc-kit|scc_kit)[[:space:]]+(-[^[:space:]]*[[:space:]]+)*'
 HARD_RE+='(submit|session|queue|fetch|cancel|watch|task|keepalive|cluster|init|extension)([^A-Za-z0-9_-]|$)'
 MAX_PARSE=65536                    # longer commands get only the tripwire over their whole text
+if (( BASH_VERSINFO[0] < 4 )); then MAX_PARSE=24576; fi   # bash 3.2 (macOS's /bin/bash) parses slower
 ASK=""                             # the first reason to ask; a block wins over it
 
 block() { # WHAT [WHY]
@@ -48,6 +49,15 @@ block() { # WHAT [WHY]
 }
 
 ask() { [[ -n $ASK ]] || ASK=$1; }
+
+lower() { # TEXT -> ASCII lower case (bash 3.2, macOS's /bin/bash, has no ${x,,})
+  local s=$1 out="" c i k U=ABCDEFGHIJKLMNOPQRSTUVWXYZ L=abcdefghijklmnopqrstuvwxyz
+  for (( i = 0; i < ${#s}; i++ )); do
+    c=${s:i:1}
+    if [[ $U == *"$c"* ]]; then k=${U%%"$c"*}; out+=${L:${#k}:1}; else out+=$c; fi
+  done
+  printf '%s' "$out"
+}
 
 hard_text() { [[ $1 =~ $HARD_RE ]]; }    # TEXT names a command that reaches the SCC
 
@@ -153,13 +163,13 @@ check_words() { # DEPTH WORD... : one simple command
       cmd|cmd.exe|CMD.EXE)                            # cmd.exe /c CMD...
         local k
         for (( k = i + 1; k < n; k++ )); do
-          if [[ ${w[k],,} == /c || ${w[k],,} == /k ]]; then parse "$(( depth + 1 ))" "${w[*]:k+1}"; return 0; fi
+          if [[ $(lower "${w[k]}") == /[ck] ]]; then parse "$(( depth + 1 ))" "${w[*]:k+1}"; return 0; fi
         done
         return 0;;
       powershell|powershell.exe|pwsh|pwsh.exe)        # powershell -Command 'CMD' (the tripwire: its syntax isn't sh's)
         local k
         for (( k = i + 1; k < n; k++ )); do
-          case ${w[k],,} in
+          case $(lower "${w[k]}") in
             -c|-command|-commandwithargs) hard_text "${w[*]:k+1}" && ask "PowerShell is given a command that may reach the SCC"; return 0;;
             -e|-ec|-encodedcommand) ask "PowerShell is given an encoded command"; return 0;;
           esac

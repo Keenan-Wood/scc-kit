@@ -42,9 +42,18 @@ if (( log )); then
   if [[ -f $LOG ]] && (( $(wc -c < "$LOG") > 1048576 )); then
     # Rotate by renaming, under a lock: a task still writing keeps writing into the renamed
     # file, so no line is lost (truncating in place lost lines written meanwhile; review E2-12)
-    ( flock 7
-      if [[ -f $LOG ]] && (( $(wc -c < "$LOG") > 1048576 )); then mv -f "$LOG" "$LOG.1"; fi
-    ) 7> "$LOG.lock"
+    if command -v flock > /dev/null; then
+      ( flock 7
+        if [[ -f $LOG ]] && (( $(wc -c < "$LOG") > 1048576 )); then mv -f "$LOG" "$LOG.1"; fi
+      ) 7> "$LOG.lock"
+    else                                                   # macOS has no flock(1): a mkdir lock;
+      # one over a minute old was left by a task killed inside it (rotating takes a moment)
+      if [[ -n $(find "$LOG.lockdir" -maxdepth 0 -mmin +1 2> /dev/null) ]]; then rmdir "$LOG.lockdir" 2> /dev/null; fi
+      if mkdir "$LOG.lockdir" 2> /dev/null; then
+        if [[ -f $LOG ]] && (( $(wc -c < "$LOG") > 1048576 )); then mv -f "$LOG" "$LOG.1"; fi
+        rmdir "$LOG.lockdir"
+      fi
+    fi
   fi
   printf '\n=== %s  %s: %s\n' "$(date '+%F %T')" "$name" "$*" >> "$LOG"
   "$@" 2>&1 | tee -a "$LOG"

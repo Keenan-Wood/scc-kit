@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.3.0 (in progress)
+
+macOS (preview), so far: the engine and the guard on macOS's own bash and tools, and rsync 3.
+
+- **The engine and the Claude Code guard run on macOS's `/bin/bash` 3.2 and BSD tools,** and still the same under bash 5 and GNU tools:
+  - no bash 4 syntax (case conversion, `mapfile`); possibly empty arrays written so `set -u` accepts them under bash 3.2;
+  - `timeout`, `sha256sum` and `flock` used where they exist, with fallbacks: a watchdog for the session check (a live SSH session was closed by every command), `shasum -a 256` (the same env keys), a `mkdir` lock for the task log (a stale one, left by a killed task, is cleared after a minute);
+  - local Python envs are found with `find -print`, not GNU's `-printf`. A failed search now says so instead of silently uploading the envs;
+  - macOS's `.DS_Store`, `._*`, `.Spotlight-V100/`, `.Trashes/`, `.fseventsd/` and `.TemporaryItems/` are never uploaded;
+  - the guard parses commands up to 24 KB in full under bash 3.2 (64 KB under bash 4 and later): bash 3.2 is slower, and the hook has 30 s.
+- **rsync 3 or later is required, and the kit finds it** (`scc_kit/tools.py`): the new setting `tools.rsync` (or `SCC_TOOLS_RSYNC`), then `rsync` on PATH, then Homebrew's and MacPorts' folders. A macOS login shell puts Apple's rsync first; it rejects the uploads' `-s`. Without rsync 3, every command that runs rsync (preview, submit, session, queue, fetch, cancel) stops before contacting the SCC: "Apple's rsync can't do this: brew install rsync". `tools.rsync` is yours only: a project's settings file can't set it.
+- **Tests:** a healthy and a hung SSH session (the watchdog), local envs and macOS metadata kept home, the env key equal to the lockfile's SHA-256, the rsync search and refusals. The `scc-env` tests run on Linux only: `scc-env` runs on the SCC.
+- **CI:** the macOS job reports its results as annotations (readable without a GitHub sign-in), and probes macOS's own rsync (refused) and Homebrew's (found).
+
 ## 1.2.1
 
 Linux, documented; installs from the release wheel.

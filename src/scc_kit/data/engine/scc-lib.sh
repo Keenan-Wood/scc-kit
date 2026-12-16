@@ -14,6 +14,19 @@ die()  { echo "✗ $*" >&2; exit 1; }
 ENV_BUILD_CORES=4
 ENV_BUILD_HRT=2:00:00
 warn() { echo "! $*"; }
+sha256() { # [FILE...]: sha256sum's output (older macOS has only shasum)
+  if command -v sha256sum > /dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+}
+run_limited() { # SECS CMD...: CMD's status; non-zero if it was stopped after SECS
+  local secs=$1 pid w rc=0; shift
+  if command -v timeout > /dev/null 2>&1; then timeout "$secs" "$@"; return; fi
+  "$@" & pid=$!                                             # macOS has no timeout(1)
+  ( sleep "$secs"; kill "$pid" ) > /dev/null 2>&1 & w=$!    # its sleep never holds our output
+  wait "$pid" 2> /dev/null || rc=$?                         # (no "Terminated" from the shell)
+  kill "$w" 2> /dev/null || true
+  wait "$w" 2> /dev/null || true                            # reaped here, quietly
+  return "$rc"
+}
 secs() { # SGE time (seconds, or H:M:S where an empty field is 0: 100::0 = 100 h) -> seconds;
   # anything else prints nothing and returns 1, so a caller can't mistake it for a small value.
   # Fields are bounded, so a huge value can't overflow into a small one (review E2-15).
@@ -36,11 +49,14 @@ human() { # bytes -> "12.3 MB"
     if (i == 1) printf "%.0f %s", b, u[i]; else printf "%.1f %s", b, u[i] }'
 }
 
-local_envs() { # project-relative dirs holding a venv (pyvenv.cfg) or conda env (conda-meta/)
+local_envs() { # project-relative dirs holding a venv (pyvenv.cfg) or conda env (conda-meta/).
+  # find's errors stay visible, and a failed search says so: an env it missed would be uploaded.
+  # (-print and sed, not GNU find's -printf, which macOS's find lacks)
   local prune=(-path ./.git -o -name node_modules -o -name site-packages) d
   for d in $FETCH_DIRS; do prune+=(-o -path "./$d"); done
-  find . \( "${prune[@]}" \) -prune -o \( -name pyvenv.cfg -o -name conda-meta \) -printf '%h\n' \
-    2>/dev/null | sed 's|^\./||' | awk '$0 != "."' | sort -u
+  { find . \( "${prune[@]}" \) -prune -o \( -name pyvenv.cfg -o -name conda-meta \) -print \
+      || echo "! couldn't search every folder for local Python envs (find's message is above): an env it missed would be uploaded" >&2; } \
+    | sed -e 's|/[^/]*$||' -e 's|^\./||' | awk '$0 != "."' | sort -u
 }
 
 # Upload rules. BASE_EXCLUDES are never uploaded, not even through SCC-INCLUDE: kit/editor
@@ -62,15 +78,16 @@ SECRETS=(
   'id_rsa*' 'id_dsa*' 'id_ecdsa*' 'id_ed25519*'
 )
 any_case() { # rsync patterns are case-sensitive: .env -> .[eE][nN][vV]
-  local s=$1 out="" c i
-  for (( i = 0; i < ${#s}; i++ )); do
+  local s=$1 out="" c i k L=abcdefghijklmnopqrstuvwxyz U=ABCDEFGHIJKLMNOPQRSTUVWXYZ
+  for (( i = 0; i < ${#s}; i++ )); do              # (bash 3.2, macOS's /bin/bash, has no ${c^^})
     c=${s:i:1}
-    if [[ $c == [a-z] ]]; then out+="[$c${c^^}]"; else out+=$c; fi
+    if [[ $L == *"$c"* ]]; then k=${L%%"$c"*}; out+="[$c${U:${#k}:1}]"; else out+=$c; fi
   done
   printf '%s' "$out"
 }
 is_secret() { # PATH (project-relative) -> status 0 and the pattern on stdout if it's credentials
-  local p=${1,,} s part parts
+  local p s part parts
+  p=$(printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]')   # no ${1,,} in bash 3.2
   IFS=/ read -ra parts <<< "$p"
   for s in "${SECRETS[@]}"; do
     s=${s%/}
@@ -78,7 +95,7 @@ is_secret() { # PATH (project-relative) -> status 0 and the pattern on stdout if
       if [[ /$p/ == */"$s"/* ]]; then printf '%s' "$s"; return 0; fi
       continue
     fi
-    for part in "${parts[@]}"; do
+    for part in ${parts[@]+"${parts[@]}"}; do
       # shellcheck disable=SC2053  # $s is a pattern
       if [[ $part == $s ]]; then printf '%s' "$s"; return 0; fi
     done
@@ -89,14 +106,17 @@ build_excludes() {
   local d
   BASE_EXCLUDES=(--exclude .git/ --exclude .venv/ --exclude __pycache__/ --exclude node_modules/
                  --exclude .claude/ --exclude .vscode/ --exclude .scc/ --exclude /.envs/
-                 --exclude /.scc-kit/ --exclude '*.vsix')
+                 --exclude /.scc-kit/ --exclude '*.vsix'
+                 --exclude .DS_Store --exclude '._*' --exclude .Spotlight-V100/ --exclude .Trashes/
+                 --exclude .fseventsd/ --exclude .TemporaryItems/)
   # not anchored with a leading /: rsync then matches the pattern at the end of any path, so
   # app/.streamlit/secrets.toml is kept back too (review E2-11)
   for d in "${SECRETS[@]}"; do BASE_EXCLUDES+=(--exclude "$(any_case "$d")"); done
   # only the top-level folders: src/pkg/results/ is code and is uploaded (review E-4)
   for d in $FETCH_DIRS; do BASE_EXCLUDES+=(--exclude "/$d/"); done
-  mapfile -t ENVS < <(local_envs)
-  for d in "${ENVS[@]}"; do BASE_EXCLUDES+=(--exclude "/$d/"); done
+  ENVS=()                                         # (no mapfile in bash 3.2)
+  while IFS= read -r d; do ENVS+=("$d"); done < <(local_envs)
+  for d in ${ENVS[@]+"${ENVS[@]}"}; do BASE_EXCLUDES+=(--exclude "/$d/"); done
   EXCLUDES=("${BASE_EXCLUDES[@]}")
   if [[ -f .sccignore ]]; then EXCLUDES+=(--exclude-from .sccignore); fi
   return 0
@@ -158,7 +178,7 @@ upload_set() { # what submit would upload, by a local rsync dry run (no SCC cont
   UPLOAD_DIR=$(mktemp -d)
   trap 'rm -rf "${UPLOAD_DIR:-}"' EXIT
   UPLOAD_RC=0
-  rsync -an --out-format='%l %n' "${EXCLUDES[@]}" ./ "$UPLOAD_DIR/set/" > "$UPLOAD_DIR/all.txt" \
+  "${SCC_KIT_RSYNC:-rsync}" -an --out-format='%l %n' "${EXCLUDES[@]}" ./ "$UPLOAD_DIR/set/" > "$UPLOAD_DIR/all.txt" \
     2> "$UPLOAD_DIR/err.txt" || UPLOAD_RC=$?
   grep -v '/$' "$UPLOAD_DIR/all.txt" > "$UPLOAD_DIR/set.txt" || true
   cut -d' ' -f2- "$UPLOAD_DIR/set.txt" > "$UPLOAD_DIR/names.txt"
@@ -173,7 +193,7 @@ check_companion_uploaded() { # the TASKS/UNITS file the job reads is in the uplo
     f=${f#./}
     [[ -f $f ]] || continue
     inc=0
-    for p in "${INCLUDES[@]}"; do [[ $f == "$p" || $f == "$p"/* ]] && inc=1; done
+    for p in ${INCLUDES[@]+"${INCLUDES[@]}"}; do [[ $f == "$p" || $f == "$p"/* ]] && inc=1; done
     (( inc )) && continue
     if ! grep -qxF -- "$f" "$UPLOAD_DIR/names.txt"; then
       echo "✗ $f isn't uploaded (.sccignore excludes it or its folder): the job would read an old copy on the SCC, or none"
@@ -192,7 +212,7 @@ job_includes() { # '# SCC-INCLUDE: a/ b.csv  # note' lines of SCRIPT -> INCLUDES
     # shellcheck disable=SC2206  # split on purpose; set -f stops globbing
     words=($line)
     set +f
-    for p in "${words[@]}"; do
+    for p in ${words[@]+"${words[@]}"}; do
       p=${p#./}; p=${p%/}
       if [[ -z $p || $p == . || $p == /* || $p =~ (^|/)\.\.(/|$) ]]; then
         echo "✗ SCC-INCLUDE '$p': must be a path inside the project"; errs=1; continue
@@ -221,7 +241,7 @@ upload_preview() { # what submit would upload (from upload_set): sizes, the larg
     head -5 "$tmp/err.txt" | sed 's/^/   /'
     die "rsync couldn't work out the upload set (exit $rc; e.g. a bad .sccignore line): job not submitted"
   fi
-  n=$(wc -l < "$tmp/set.txt")
+  n=$(( $(wc -l < "$tmp/set.txt") ))
   bytes=$(awk '{ s += $1 } END { printf "%.0f", s }' "$tmp/set.txt")
   echo " upload set: $n files, $(human "$bytes")$([[ -f .sccignore ]] || echo '   (no .sccignore)')  (rsync sends only changes)"
   # sorted into a file first: `sort | head -5` dies of SIGPIPE under pipefail once the list
@@ -230,9 +250,9 @@ upload_preview() { # what submit would upload (from upload_set): sizes, the larg
   head -5 "$tmp/sorted.txt" | while read -r sz name; do
     printf '   %9s  %s\n' "$(human "$sz")" "$name"
   done
-  for p in "${INCLUDES[@]}"; do
+  for p in ${INCLUDES[@]+"${INCLUDES[@]}"}; do
     rc=0
-    rsync -anR --out-format='%l %n' "${BASE_EXCLUDES[@]}" -- "$p" "$tmp/inc/" > "$tmp/inc_all.txt" \
+    "${SCC_KIT_RSYNC:-rsync}" -anR --out-format='%l %n' "${BASE_EXCLUDES[@]}" -- "$p" "$tmp/inc/" > "$tmp/inc_all.txt" \
       2> "$tmp/inc_err.txt" || rc=$?
     if (( rc != 0 && rc != 24 )); then                # an error isn't "already in the upload set"
       head -5 "$tmp/inc_err.txt" | sed 's/^/   /'
@@ -360,7 +380,7 @@ prepare_job() {
         -hold_jid) hold_jid=${2:-}; shift 2 || shift;;  # kept when the kit adds its own (E2-10)
         -pe) pe=${2:-}; slots=${3:-1}; shift 3 || shift $#;;
         -l)  IFS=, read -ra res <<< "${2:-}"
-             for r in "${res[@]}"; do
+             for r in ${res[@]+"${res[@]}"}; do
                case $r in
                  buyin) buyin=1;;
                  h_rt=*) hrt=${r#h_rt=};;
@@ -446,7 +466,7 @@ prepare_job() {
   # job's modules, which a build job loads too.
   ENV_KEY="" ENV_PLAN="" ENV_SUMMARY="" ENV_MODULES=""
   if [[ ${PY_ENV:-auto} != none && -f uv.lock ]]; then
-    ENV_KEY=$({ cat uv.lock; cat .python-version 2>/dev/null || true; } | sha256sum | cut -c1-12)
+    ENV_KEY=$({ cat uv.lock; cat .python-version 2>/dev/null || true; } | sha256 - | cut -c1-12)
     local plan_line
     plan_line=$("$SCC_PY" -m scc_kit.envplan . 2>/dev/null || true)
     ENV_PLAN=${plan_line%%$'\t'*}
@@ -480,9 +500,9 @@ prepare_job() {
       else echo " GPUs $gpus per task → ≤ $((tc * gpus)) at once ($gsel)"; fi
     elif [[ -n $t ]]; then echo " GPUs $gpus per task ($gsel)"
     else echo " GPUs $gpus ($gsel)$([[ $gpus =~ ^[0-9]+$ ]] && ((gpus > sharedg)) && echo ', idle buy-in nodes only')"; fi
-    for line in "${GPU_SNAPSHOT[@]}"; do echo "$line"; done
+    for line in ${GPU_SNAPSHOT[@]+"${GPU_SNAPSHOT[@]}"}; do echo "$line"; done
   fi
-  grep -E '^#\s*(SUMMARY|EST)' "$script" | sed 's/^#\s*/ /' || true
+  grep -E '^#[[:space:]]*(SUMMARY|EST)' "$script" | sed 's/^#[[:space:]]*/ /' || true
   if [[ -n ${POOL_POINTS:-} ]]; then printf '%s' "$POOL_POINTS"; fi
   if (( ${#ENVS[@]} )); then echo " not uploaded (local Python envs): ${ENVS[*]}"; fi
   if [[ -n $ENV_KEY ]]; then

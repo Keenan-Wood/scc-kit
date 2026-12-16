@@ -15,7 +15,7 @@ import pytest
 
 from scc_kit import envplan
 
-from .conftest import needs_linux
+from .conftest import needs_scc_linux
 
 SCC_ENV = Path(__file__).resolve().parent.parent / "src" / "scc_kit" / "data" / "engine" / "scc-env"
 UV = shutil.which("uv") or str(Path(sys.executable).parent / "uv")
@@ -163,7 +163,7 @@ def calls(p):
     return f.read_text().splitlines() if f.exists() else []
 
 
-@needs_linux
+@needs_scc_linux
 @needs_uv
 def test_login_install_then_reuse(envproj):
     p, env = envproj
@@ -176,7 +176,7 @@ def test_login_install_then_reuse(envproj):
     assert not any(c.startswith("qsub") for c in calls(p))
 
 
-@needs_linux
+@needs_scc_linux
 @needs_uv
 def test_build_job_submitted_waited_for_and_built(envproj):
     p, env = envproj
@@ -207,7 +207,7 @@ def test_build_job_submitted_waited_for_and_built(envproj):
     assert last == f"READY {path}"
 
 
-@needs_linux
+@needs_scc_linux
 @needs_uv
 def test_failed_build_holds_then_retries(envproj):
     p, env = envproj
@@ -241,7 +241,7 @@ def failed_build(p, env):
     return key
 
 
-@needs_linux
+@needs_scc_linux
 @needs_uv
 def test_a_failed_build_that_is_gone_doesnt_block_its_lockfile(envproj):
     """E2-2: the failed build job was qdel'd (or cleaned up): qstat -j fails, and the retry
@@ -253,7 +253,7 @@ def test_a_failed_build_that_is_gone_doesnt_block_its_lockfile(envproj):
     assert "qdel 4242" in calls(p) and not (p / ".envs" / f".failed-{key}").exists()
 
 
-@needs_linux
+@needs_scc_linux
 @needs_uv
 def test_a_failed_retry_keeps_the_failed_build_on_record(envproj):
     """E2-3: when the retry fails too, the next submit still retires the failed build job and
@@ -274,7 +274,7 @@ def test_a_failed_retry_keeps_the_failed_build_on_record(envproj):
     assert not (p / ".envs" / f".failed-{key}").exists()
 
 
-@needs_linux
+@needs_scc_linux
 @needs_uv
 def test_a_build_is_dead_only_when_the_scheduler_says_so(envproj):
     """E-16: a qstat that fails (scheduler busy) doesn't make a live build look finished."""
@@ -289,7 +289,7 @@ def test_a_build_is_dead_only_when_the_scheduler_says_so(envproj):
     assert last.split()[:3] == ["HOLD", "4343", "new"], r.stderr
 
 
-@needs_linux
+@needs_scc_linux
 @needs_uv
 def test_prune_respects_use_and_run_times(envproj):
     """E-8: an env used by a submit is fresh; none is pruned sooner than MAX_HRT + a week; 0 = never."""
@@ -312,7 +312,7 @@ def test_prune_respects_use_and_run_times(envproj):
     assert "uv's cache pruned" in r.stderr, r.stderr                    # E2-17: the space comes back
 
 
-@needs_linux
+@needs_scc_linux
 @needs_uv
 def test_prune_keeps_envs_being_built(envproj):
     p, env = envproj
@@ -324,7 +324,7 @@ def test_prune_keeps_envs_being_built(envproj):
     assert (envs / "aaaaaaaaaaaa").is_dir() and not (envs / "bbbbbbbbbbbb").exists(), r.stderr
 
 
-@needs_linux
+@needs_scc_linux
 @needs_uv
 def test_login_falls_back_to_a_build_job_when_something_compiles(envproj):
     """Even when the preview predicted wheels only, uv's --no-build refusal sends it to a job."""
@@ -342,7 +342,7 @@ def test_login_falls_back_to_a_build_job_when_something_compiles(envproj):
     assert not (p / ".envs" / Path(last.split()[3]).name).exists()
 
 
-@needs_linux
+@needs_scc_linux
 @needs_uv
 def test_moving_waiting_jobs_keeps_their_other_holds(envproj):
     """E2-10: qalter -hold_jid replaces the whole list; a job that also waits for job 777
@@ -355,7 +355,7 @@ def test_moving_waiting_jobs_keeps_their_other_holds(envproj):
     assert "qalter -hold_jid 777,4343 5001" in calls(p), (calls(p), r.stderr)
 
 
-@needs_linux
+@needs_scc_linux
 @needs_uv
 def test_a_failed_build_of_an_older_lockfile_is_reported(envproj):
     """E2-9: the lockfile changed while its build job waited; that build failed, and the job
