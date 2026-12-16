@@ -111,7 +111,12 @@ if len(a) > n:
     except OSError:
         s = e = {}
     o = (int(os.environ.get("SGE_TASK_ID", "1")) - 1) * n % len(a)
-    a = sorted(sorted(a, key=lambda c: (-(e.get(c, 0) - s.get(c, 0)), (c - o) % len(a)))[:n])
+    d = {c: e.get(c, 0) - s.get(c, 0) for c in a}
+    q = max(list(d.values()) + [1])
+    # cores at least 90% as idle as the idlest count as equally idle, so tasks that start
+    # together pick different ones by task number instead of the same few (review R2-2)
+    b = {c: 10 if d[c] >= 0.9 * q else int(10 * d[c] / q) for c in a}
+    a = sorted(sorted(a, key=lambda c: (-b[c], (c - o) % len(a)))[:n])
 print(",".join(map(str, a)))
 ' 2>/dev/null) \
       && [[ -n $cores ]] && command -v taskset >/dev/null; then
@@ -136,9 +141,12 @@ if ! command -v uv >/dev/null; then
 fi
 
 exec 9>"$root/.lock"
-flock 9                                   # one decision at a time (two submits at once)
+# one decision at a time (two submits at once); not forever if another submit's install hangs
+flock -w "${SCC_ENV_LOCK_WAIT_S:-900}" 9 \
+  || { say "✗ another submit has held the env lock (.envs/.lock) for 15 minutes; try again later"; exit 1; }
 
 submit_build() { # qsub the build job; prints its ID, or what qsub said instead
+  # shellcheck disable=SC2016  # $JOB_ID is for qsub to fill in
   local opts=(-terse -P "$PROJECT" -N "scc_env_$key" -cwd -j y -o 'logs/scc_env.$JOB_ID.log'
               -l "h_rt=$HRT" -pe omp "$CORES_N"
               -v "SCC_ENV_KEY=$key,ENV_MODULES=${ENV_MODULES:-},PY_ENV=${PY_ENV:-auto}" -b y)
@@ -159,6 +167,34 @@ build_state() { # JOB_ID -> alive | gone | unknown (one failed qstat doesn't mak
   done
   echo unknown
 }
+
+move_holds() { # NEW OLD JOBS: each job (comma list) waits for build NEW instead of OLD, keeping
+  # its other holds: qalter -hold_jid replaces the whole list (review E2-10)
+  local w preds list ok=0
+  for w in ${3//,/ }; do
+    preds=$(qstat -j "$w" 2>/dev/null | sed -nE 's/^jid_predecessor_list:[[:space:]]*//p' | tr -d ' ') || preds=""
+    list=$(tr ',' '\n' <<< "$preds" | grep -vxF -e "$2" -e "$1" -e "" | paste -sd, -) || list=""
+    qalter -hold_jid "${list:+$list,}$1" "$w" > /dev/null 2>&1 || ok=1
+  done
+  return $ok
+}
+
+# Failed builds of other lockfiles that jobs still wait for (e.g. uv.lock changed while its
+# build job was queued, review E2-9): they can never start, so say so; with nothing waiting,
+# the failed job (left in error state) is removed.
+for f in "$root"/.failed-*; do
+  [[ -f $f && $f != "$failed" ]] || continue
+  fid=$(cat "$f" 2>/dev/null || true)
+  [[ $fid =~ ^[0-9]+$ ]] || continue
+  out=$(qstat -j "$fid" 2>&1) || { [[ $out == *"do not exist"* ]] && rm -f "$f"; continue; }
+  w=$(sed -nE 's/^jid_successor_list:[[:space:]]*//p' <<< "$out" | tr -d ' ')
+  if [[ -n $w ]]; then
+    say "! job(s) $w wait for env build job $fid of an older uv.lock, which failed (logs/scc_env.$fid.log): they can't start; cancel them (scc cancel ID) and submit them again"
+  else
+    qdel "$fid" > /dev/null 2>&1 || true
+    rm -f "$f"
+  fi
+done
 
 result="" old="" waiting=""
 if [[ -f $env/.complete ]]; then
@@ -199,6 +235,7 @@ else
         say " python env $key: installed in $(( $(date +%s) - t0 )) s"
         result="READY $env"
       elif grep -q -- '--no-build' "$log"; then
+        # shellcheck disable=SC2016  # the backquotes are part of uv's message
         say " python env $key: $(grep -o 'Distribution `[^`]*`' "$log" | awk 'NR <= 3' | tr '\n' ' ')needs compiling"
         plan=job
       else
@@ -224,7 +261,7 @@ fi
 if [[ -n $old ]]; then                       # retire the failed build job
   if [[ -n $waiting && $result == HOLD* ]]; then
     new=${result#HOLD }; new=${new%% *}
-    if qalter -hold_jid "$new" "$waiting" > /dev/null 2>&1; then
+    if move_holds "$new" "$old" "$waiting"; then
       say " python env $key: job(s) $waiting now wait for build job $new"
     else
       say "! couldn't move job(s) $waiting to build job $new: they will stop with \"isn't built\"; submit them again"
@@ -249,6 +286,7 @@ if [[ ${MAX_HRT:-} =~ ^([0-9]+):([0-9]+):([0-9]+)$ ]]; then
 fi
 keep_min=$(( DAYS * 1440 ))
 (( keep_min < hrt_min + QUEUE_ALLOWANCE_MIN )) && keep_min=$(( hrt_min + QUEUE_ALLOWANCE_MIN ))
+pruned=0
 for d in "$root"/*/; do
   [[ -d $d ]] || continue
   d=${d%/}
@@ -256,10 +294,15 @@ for d in "$root"/*/; do
   [[ $d == "$env" || -f $root/.building-$k ]] && continue
   stamp=$d/.last_used; [[ -f $stamp ]] || stamp=$d/.complete
   if [[ ! -f $d/.complete ]]; then
-    rm -rf "$d" && say " python env $k: removed (unfinished build)"
+    rm -rf "$d" && say " python env $k: removed (unfinished build)" && pruned=1
   elif (( DAYS > 0 )) && [[ -n $(find "$stamp" -maxdepth 0 -mmin +"$keep_min" 2>/dev/null) ]]; then
-    rm -rf "$d" && say " python env $k: removed (unused for $(( keep_min / 1440 )) days)"
+    rm -rf "$d" && say " python env $k: removed (unused for $(( keep_min / 1440 )) days)" && pruned=1
   fi
 done
+# The envs are mostly hardlinks into uv's cache (.envs/.uv-cache), so removing them frees
+# little until the cache drops what no env uses; not while a build job may be using it (E2-17)
+if (( pruned )) && ! compgen -G "$root/.building-*" > /dev/null; then
+  uv cache prune > /dev/null 2>&1 && say " python envs: uv's cache pruned" || true
+fi
 
 echo "$result"

@@ -225,7 +225,9 @@ def test_failed_build_holds_then_retries(envproj):
                       STUB_QSTAT_OUT="job_number: 4242\\njid_successor_list: 5001,5002\\n")
     c = calls(p)
     assert last.split()[:3] == ["HOLD", "4343", "new"], r.stderr
-    assert c.index("qalter -hold_jid 4343 5001,5002") < c.index("qdel 4242"), c
+    # each waiting job moves on its own, keeping its other holds (E2-10)
+    assert c.index("qalter -hold_jid 4343 5001") < c.index("qdel 4242"), c
+    assert c.index("qalter -hold_jid 4343 5002") < c.index("qdel 4242"), c
     assert "now wait for build job 4343" in r.stderr
     assert not (p / ".envs" / f".failed-{key}").exists()
 
@@ -266,7 +268,9 @@ def test_a_failed_retry_keeps_the_failed_build_on_record(envproj):
     r, last = run_env(p, env, ENV_PLAN="job", STUB_QSUB_ID="4343", **waiting)
     c = calls(p)
     assert last.split()[:3] == ["HOLD", "4343", "new"], r.stderr
-    assert c.index("qalter -hold_jid 4343 5001,5002") < c.index("qdel 4242"), c
+    # each waiting job moves on its own, keeping its other holds (E2-10)
+    assert c.index("qalter -hold_jid 4343 5001") < c.index("qdel 4242"), c
+    assert c.index("qalter -hold_jid 4343 5002") < c.index("qdel 4242"), c
     assert not (p / ".envs" / f".failed-{key}").exists()
 
 
@@ -305,6 +309,7 @@ def test_prune_respects_use_and_run_times(envproj):
     r, _ = run_env(p, env, ENV_PRUNE_DAYS="1", MAX_HRT="12:00:00")      # 12 h + a week: pruned
     assert not (envs / "cccccccccccc").exists() and "unused for 7 days" in r.stderr, r.stderr
     assert here.is_dir()
+    assert "uv's cache pruned" in r.stderr, r.stderr                    # E2-17: the space comes back
 
 
 @needs_linux
@@ -335,3 +340,32 @@ def test_login_falls_back_to_a_build_job_when_something_compiles(envproj):
     assert r.returncode == 0 and last.split()[:3] == ["HOLD", "4242", "new"], r.stderr
     assert "lib==0.1" in r.stderr and "needs compiling" in r.stderr
     assert not (p / ".envs" / Path(last.split()[3]).name).exists()
+
+
+@needs_linux
+@needs_uv
+def test_moving_waiting_jobs_keeps_their_other_holds(envproj):
+    """E2-10: qalter -hold_jid replaces the whole list; a job that also waits for job 777
+    must keep waiting for it."""
+    p, env = envproj
+    failed_build(p, env)
+    out = ("job_number: 4242\\njid_successor_list: 5001\\n"
+           "jid_predecessor_list: 4242,777\\n")
+    r, last = run_env(p, env, ENV_PLAN="job", STUB_QSUB_ID="4343", STUB_QSTAT_RC="0", STUB_QSTAT_OUT=out)
+    assert "qalter -hold_jid 777,4343 5001" in calls(p), (calls(p), r.stderr)
+
+
+@needs_linux
+@needs_uv
+def test_a_failed_build_of_an_older_lockfile_is_reported(envproj):
+    """E2-9: the lockfile changed while its build job waited; that build failed, and the job
+    held on it can never start. The next submit says so; with nothing waiting, it cleans up."""
+    p, env = envproj
+    envs = p / ".envs"
+    envs.mkdir(exist_ok=True)
+    (envs / ".failed-0123456789ab").write_text("4100\n")
+    r, _ = run_env(p, env, STUB_QSTAT_RC="0", STUB_QSTAT_OUT="job_number: 4100\\njid_successor_list: 5009\\n")
+    assert "job(s) 5009 wait for env build job 4100" in r.stderr, r.stderr
+    assert (envs / ".failed-0123456789ab").exists() and "qdel 4100" not in calls(p)
+    r, _ = run_env(p, env, STUB_QSTAT_RC="0", STUB_QSTAT_OUT="job_number: 4100\\n")
+    assert "qdel 4100" in calls(p) and not (envs / ".failed-0123456789ab").exists(), r.stderr

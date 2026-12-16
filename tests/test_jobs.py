@@ -268,3 +268,23 @@ def test_watcher_doesnt_fetch_with_the_session_closed(proj, env):
     assert marker.exists() and "no jobs left to track" in r.stdout, r.stdout + r.stderr
     st = json.loads((proj / ".scc" / "jobs.json").read_text())
     assert st["jobs"]["5"]["fetched_at"] and not st["session_closed"]
+
+
+@needs_linux
+def test_new_files_follow_the_umask(tmp_path):
+    """R2-4: new files were 0644 whatever the umask, so umask 077 still left the job record and
+    the settings readable by others."""
+    code = ("import os, sys; os.umask(0o077); from scc_kit._io import atomic_write; "
+            "atomic_write(sys.argv[1], 'x')")
+    subprocess.run([sys.executable, "-c", code, str(tmp_path / "new.json")], check=True)
+    assert (tmp_path / "new.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_the_archive_lists_each_job_once(tmp_path, monkeypatch):
+    """R2-4: a crash between the archive append and the record write archived jobs twice."""
+    from scc_kit import jobs
+    arch = tmp_path / "jobs-archive.jsonl"
+    arch.write_text('{"id": "1", "name": "a"}\n{"id": "2", "name": "b"}\n{"id": "1", "name": "a2"}\nnot json\n')
+    monkeypatch.setattr(jobs, "ARCHIVE", arch)
+    got = jobs.archived_jobs()
+    assert [j["id"] for j in got] == ["2", "1"] and got[1]["name"] == "a2"

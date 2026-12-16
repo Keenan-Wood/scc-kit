@@ -317,6 +317,7 @@ def write_skill(root: Path, quiet: bool = False) -> str:
         for p in sorted(dest.rglob("*"), reverse=True):
             rel = p.relative_to(dest).as_posix()
             if p.is_file() and rel not in want:
+                backup_file(root, p)               # kept in .scc/old-kit/ (review C2-16)
                 p.unlink()
                 changed += 1
             elif p.is_dir() and not any(p.iterdir()):
@@ -324,6 +325,7 @@ def write_skill(root: Path, quiet: bool = False) -> str:
     status = "unchanged" if not changed else "updated" if existed else "added"
     old = root / ".claude" / "scc.md"
     if old.is_file():
+        backup_file(root, old)
         old.unlink()
         if not quiet:
             note(".claude/scc.md", "removed (replaced by the scc-jobs skill)")
@@ -428,16 +430,60 @@ def dump_json(obj: dict) -> str:
 
 
 # For a remote_dir under /restricted/ (Confidential data): job outputs and logs may hold it, so
-# Claude Code may not read them (review S-7). A guard rail: Bash could still print them.
-RESTRICTED_DENY = ["Read(./results/**)", "Read(./logs/**)"]
+# Claude Code may not read the fetched folders (review S-7, C2-11). Written from the project
+# root (/results/**), as the settings file sits there. A guard rail: a script could still read them.
+def restricted_deny(fetch_dirs) -> list[str]:
+    return [f"Read(/{d.strip('/')}/**)" for d in fetch_dirs]
+
+
 # Rules earlier versions wrote that are replaced: Write() rules never match (Edit() covers the
 # Write tool), and paths are now written from the project root (/scc.toml)
 RETIRED_RULES = {"Edit(scc.toml)", "Write(scc.toml)"}
+# The rules the kit added to .claude/settings.json: only these are ever removed again, never a
+# rule of the user's that happens to read the same (review C2-10)
+SIDECAR = ".claude/.scc-kit.json"
+KEYS = ("allow", "ask", "deny")
+
+
+def settings_problem(obj) -> str | None:
+    """Why a parsed .claude/settings.json can't be merged safely, or None (review C2-9)."""
+    if not isinstance(obj, dict):
+        return "it isn't a JSON object"
+    perms = obj.get("permissions", {})
+    if not isinstance(perms, dict):
+        return '"permissions" isn\'t an object'
+    for key in KEYS:
+        rules = perms.get(key, [])
+        if not isinstance(rules, list) or not all(isinstance(r, str) for r in rules):
+            return f'"permissions.{key}" isn\'t a list of rules'
+    hooks = obj.get("hooks", {})
+    if not isinstance(hooks, dict):
+        return '"hooks" isn\'t an object'
+    pre = hooks.get("PreToolUse", [])
+    if not isinstance(pre, list) or not all(isinstance(e, dict) for e in pre):
+        return '"hooks.PreToolUse" isn\'t a list of hook entries'
+    for e in pre:
+        if not isinstance(e.get("hooks", []), list):
+            return 'a "hooks.PreToolUse" entry has "hooks" that isn\'t a list'
+    return None
+
+
+def check_settings(root: Path) -> str | None:
+    """A problem with the project's .claude/settings.json that would leave it unprotected (its
+    rules and hooks have no effect when it doesn't parse), or None."""
+    p = root / ".claude" / "settings.json"
+    if not p.is_file():
+        return None
+    try:
+        obj, _ = load_json(p)
+    except (OSError, ValueError) as e:
+        return f"it can't be read ({e})"
+    return settings_problem(obj)
 
 
 def upgrade_guard_entry(pre: list, entry: dict) -> int:
     """Bring the kit's guard hook in PreToolUse entries up to the template's (timeout,
-    onFailure); add the entry when there is none. Returns the number of changes."""
+    onFailure, matcher); add the entry when there is none. Returns the number of changes."""
     want = entry["hooks"][0]
     found = changed = 0
     for e in pre:
@@ -458,51 +504,139 @@ def upgrade_guard_entry(pre: list, entry: dict) -> int:
     return changed
 
 
-def write_settings(root: Path, restricted: bool = False) -> None:
+SYNC_FOLDERS = ("dropbox", "onedrive", "google drive", "googledrive", "my drive", "icloud drive",
+                "iclouddrive", "box sync", "pcloud")
+
+
+def sync_folder(path: Path) -> str | None:
+    """The cloud-synced folder `path` is in (Dropbox, OneDrive, ...), or None."""
+    for part in Path(path).parts:
+        low = part.lower()
+        if any(low == s or low.startswith(s + " ") or low.startswith(s + "-") for s in SYNC_FOLDERS):
+            return part
+    return None
+
+
+def claude_problems(root: Path, cfg) -> list[tuple[str, str, str]]:
+    """What leaves Claude Code unguarded in this project: (fail|warn, what, fix) for `scc doctor`
+    (review C2-9, C2-17, C2-19, S2-2)."""
+    out: list[tuple[str, str, str]] = []
+    p = root / ".claude" / "settings.json"
+    if not p.is_file():
+        return [("warn", "no .claude/settings.json: no permission rules or guard hook for Claude Code", "scc init")]
+    problem = check_settings(root)
+    if problem:
+        return [("fail", f".claude/settings.json: {problem}; Claude Code ignores it, rules and hook included",
+                 "fix it, then scc init")]
+    s, _ = load_json(p)
+    deny = s.get("permissions", {}).get("deny", [])
+    if not ({"Bash(ssh *)", "Bash(ssh:*)"} & set(deny)):
+        out.append(("fail", "the kit's deny rules aren't in .claude/settings.json", "scc init"))
+    hooks = [h for e in s.get("hooks", {}).get("PreToolUse", []) for h in e.get("hooks", [])
+             if isinstance(h, dict) and GUARD in str(h.get("command", ""))]
+    if not hooks:
+        out.append(("fail", "the guard hook isn't registered in .claude/settings.json", "scc init"))
+    elif any(h.get("onFailure") != "block" for h in hooks):
+        out.append(("warn", "the guard hook is registered without \"onFailure\": \"block\" (a hook that fails "
+                    "lets the command through)", "scc init"))
+    g = root / GUARD
+    want = (DATA / "scc-guard.sh").read_text(encoding="utf-8").replace("@@VERSION@@", __version__)
+    if not g.is_file():
+        out.append(("fail", f"{GUARD} is missing", "scc init"))
+    elif g.read_text(encoding="utf-8") != want:
+        out.append(("warn", f"{GUARD} differs from this kit's copy (edited, or from another version)", "scc init"))
+    if str(cfg["remote_dir"]).startswith("/restricted/"):
+        missing = [r for r in restricted_deny(cfg["fetch_dirs"]) if r not in deny]
+        if missing:
+            out.append(("fail", f"remote_dir is under /restricted/, but Claude Code may read {', '.join(missing)}",
+                        "scc init"))
+    for f in (Path.home() / ".claude" / "settings.json", root / ".claude" / "settings.local.json", p):
+        try:
+            on = json.loads(f.read_text(encoding="utf-8")).get("disableAllHooks") is True
+        except (OSError, ValueError, AttributeError):
+            on = False
+        if on:
+            out.append(("warn", f"disableAllHooks is set in {f}: the guard hook doesn't run", f"remove it from {f}"))
+    return out
+
+
+def apply_settings(root: Path, cfg) -> bool:
+    """write_settings for the project's current remote_dir and fetch_dirs (init, and `scc config
+    set` of either, so a move to /restricted/ takes effect at once; review S2-2)."""
+    return write_settings(root, restricted=str(cfg["remote_dir"]).startswith("/restricted/"),
+                          fetch_dirs=list(cfg["fetch_dirs"]))
+
+
+def write_settings(root: Path, restricted: bool = False, fetch_dirs=("results", "logs")) -> bool:
+    """Merge the kit's permission rules and guard hook into .claude/settings.json. Rules the kit
+    added before and no longer wants (e.g. the restricted read denials after remote_dir left
+    /restricted/) are removed; the user's own rules never are. False if the file can't be merged."""
     rel = ".claude/settings.json"
     p = root / rel
+    side = root / SIDECAR
     src = json.loads((DATA / "claude-settings.json").read_text(encoding="utf-8"))
     if restricted:
-        src["permissions"]["deny"] = src["permissions"]["deny"] + RESTRICTED_DENY
+        src["permissions"]["deny"] = src["permissions"]["deny"] + restricted_deny(fetch_dirs)
+    want = {k: list(src["permissions"].get(k, [])) for k in KEYS}
     if not p.is_file():
         config.write_text(p, dump_json(src))
+        config.write_text(side, dump_json({"rules": want}))
         note(rel, "added")
-        return
+        return True
     try:
         tgt, had_comments = load_json(p)
-    except ValueError as e:
+    except (OSError, ValueError) as e:
         note(rel, f"SKIPPED (can't parse: {e})")
-        return
+        return False
+    problem = settings_problem(tgt)
+    if problem:
+        note(rel, f"SKIPPED ({problem})")
+        return False
     perms = tgt.setdefault("permissions", {})
+    try:
+        prev = json.loads(side.read_text(encoding="utf-8"))["rules"]
+        prev = {k: [r for r in prev.get(k, []) if isinstance(r, str)] for k in KEYS}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        # a project set up before 1.2.0: the template's rules that are there came from the kit;
+        # read denials can't be told from the user's own, so they stay
+        prev = {k: [r for r in perms.get(k, []) if r in want[k] and not r.startswith("Read(")] for k in KEYS}
+    old_forms = {r[:-3] + ":*)" for k in KEYS for r in want[k] if r.endswith(" *)")}    # Bash(x:*)
+    moved = set(want["ask"]) | set(want["deny"])
     removed = added = 0
-    moved = set(src["permissions"].get("ask", [])) | set(src["permissions"].get("deny", []))
-    lifted = set() if restricted else set(RESTRICTED_DENY)     # remote_dir no longer restricted
-    for key in ("allow", "deny", "ask"):
-        cur = perms.get(key)
-        if isinstance(cur, list):
-            # old kit rules, and rules that are now asked or denied (scc new/preview were allowed)
-            keep = [r for r in cur if not (isinstance(r, str) and (OLD_RULE.search(r) or r in RETIRED_RULES
-                                                                    or (key == "allow" and r in moved)
-                                                                    or (key == "deny" and r in lifted)))]
-            removed += len(cur) - len(keep)
-            perms[key] = keep
-    for key, rules in src["permissions"].items():
-        cur = perms.setdefault(key, [])
-        for r in rules:
-            if r not in cur:
-                cur.append(r)
+    recorded: dict[str, list[str]] = {k: [] for k in KEYS}
+    for key in KEYS:
+        cur = perms.get(key, [])
+        keep = []
+        for r in cur:
+            if (OLD_RULE.search(r) or r in RETIRED_RULES or r in old_forms
+                    or (key == "allow" and r in moved)                 # now asked or denied
+                    or (r in prev[key] and r not in want[key])):       # the kit's, no longer wanted
+                removed += 1
+                continue
+            keep.append(r)
+            if r in want[key] and r in prev[key]:
+                recorded[key].append(r)
+        for r in want[key]:
+            if r not in keep:
+                keep.append(r)
+                recorded[key].append(r)
                 added += 1
+        perms[key] = keep
     # the guard hook: one PreToolUse entry running .claude/hooks/scc-guard.sh, kept in step
     # with the template (an older entry lacks "onFailure": "block"; review C2-6)
     hooks = tgt.setdefault("hooks", {})
     pre = hooks.setdefault("PreToolUse", [])
     added += upgrade_guard_entry(pre, src["hooks"]["PreToolUse"][0])
+    side_text = dump_json({"rules": recorded})
+    if not side.is_file() or side.read_text(encoding="utf-8") != side_text:
+        config.write_text(side, side_text)
     if not (added or removed):
         note(rel, "unchanged")
-        return
+        return True
     b = f", old: {backup_file(root, p)}" if had_comments or removed else ""
     config.write_text(p, dump_json(tgt))
     note(rel, f"merged (+{added} rule(s), {removed} old kit rule(s) removed{b})")
+    return True
 
 
 # ---------------------------------------------------------------- migration
@@ -620,6 +754,11 @@ def run(root: Path, a: argparse.Namespace) -> int:
         return _fail("an old-style watcher is running in this project (it calls tools/scc-submit, which "
                      "migrating moves away). Let its jobs finish, or stop it, then run scc init again "
                      "(--force to migrate anyway).")
+    problem = check_settings(root)
+    if problem:      # its rules and the guard would have no effect: stop before writing anything (C2-9)
+        return _fail(f".claude/settings.json: {problem}. Claude Code ignores a settings file it can't "
+                     "read, so the kit's rules and guard hook wouldn't apply: fix it, then run scc init "
+                     "again (nothing was changed)")
     print(f"SCC kit {__version__}: {'migrating' if legacy else 'setting up'} {root}")
     old = legacy_conf(root)
 
@@ -705,7 +844,7 @@ def run(root: Path, a: argparse.Namespace) -> int:
     write_skill(root)
     write_guard(root)
     write_claude_pointer(root)
-    write_settings(root, restricted=str(cfg["remote_dir"]).startswith("/restricted/"))
+    settings_ok = apply_settings(root, cfg)
     if (root / ".git").exists():
         gi = root / ".gitignore"
         text = gi.read_text(encoding="utf-8") if gi.is_file() else ""
@@ -727,7 +866,9 @@ def run(root: Path, a: argparse.Namespace) -> int:
     vsix.offer(a.extension)
     if changed and not cfg.errors:
         print("Next: scc doctor (checks SSH and the rest), then make a job with scc new.")
-    return 1 if cfg.errors else 0
+    if not settings_ok:
+        print("✗ .claude/settings.json wasn't updated (above): fix it, then run scc init again")
+    return 1 if cfg.errors or not settings_ok else 0
 
 
 def _fail(msg: str) -> int:

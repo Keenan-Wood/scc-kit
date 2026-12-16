@@ -60,7 +60,12 @@ if len(a) > n:
     except OSError:
         s = e = {}
     o = (int(os.environ.get("SGE_TASK_ID", "1")) - 1) * n % len(a)
-    a = sorted(sorted(a, key=lambda c: (-(e.get(c, 0) - s.get(c, 0)), (c - o) % len(a)))[:n])
+    d = {c: e.get(c, 0) - s.get(c, 0) for c in a}
+    q = max(list(d.values()) + [1])
+    # cores at least 90% as idle as the idlest count as equally idle, so tasks that start
+    # together pick different ones by task number instead of the same few (review R2-2)
+    b = {c: 10 if d[c] >= 0.9 * q else int(10 * d[c] / q) for c in a}
+    a = sorted(sorted(a, key=lambda c: (-b[c], (c - o) % len(a)))[:n])
 print(",".join(map(str, a)))'''
 
 _REGISTRY: list[Job] = []                   # Jobs created while a spec file runs
@@ -147,6 +152,8 @@ class Job:
     minutes      typical minutes per call; None: unknown (make a pilot: scc new SPEC --pilot)
     max_minutes  the longest a call may take, if calls vary a lot (makes a worker pool)
     cores, gpus, gpu_c, gpu_memory, mem_per_core: resources per call (per array task)
+    gpu_type     a GPU model ("A100", no memory suffix), only when no other will do: gpu_c is
+                 preferred, so the job can also run on newer GPUs
     kind         "auto" (default), "array", "pool" or "single"
     h_rt         override the computed time limit, "H:MM:SS"
     includes     paths in .sccignore that the calls read (# SCC-INCLUDE)
@@ -156,7 +163,8 @@ class Job:
 
     def __init__(self, name: str, *, minutes: float | None = None, max_minutes: float | None = None,
                  cores: int | None = None, gpus: int = 0, gpu_c: str | None = None,
-                 gpu_memory: str | None = None, mem_per_core: str | None = None, kind: str = "auto",
+                 gpu_memory: str | None = None, gpu_type: str | None = None,
+                 mem_per_core: str | None = None, kind: str = "auto",
                  h_rt: str | None = None, includes: list[str] | tuple = (), modules: list[str] | None = None,
                  summary: str = "", description: str = "") -> None:
         if not JOB_NAME.fullmatch(name or ""):
@@ -168,9 +176,13 @@ class Job:
                 raise SpecError(f"{label}={v!r}: give a positive number of minutes (or leave it out)")
         if h_rt is not None and not re.fullmatch(r"\d{1,3}:[0-5]\d:[0-5]\d", h_rt):
             raise SpecError(f"h_rt={h_rt!r}: expected H:MM:SS")
+        if gpu_type is not None and not re.fullmatch(r"[A-Za-z0-9_.]+", gpu_type):
+            raise SpecError(f"gpu_type={gpu_type!r}: a GPU model such as A100, without a memory suffix "
+                            "(gpu_memory= sets the memory)")
         self.name, self.minutes, self.max_minutes = name, minutes, max_minutes
         self.cores, self.gpus, self.gpu_c, self.gpu_memory = cores, int(gpus or 0), gpu_c, gpu_memory
         self.mem_per_core, self.kind, self.h_rt = mem_per_core, kind, h_rt
+        self.gpu_type = gpu_type
         self.includes, self.modules = list(includes), modules
         self.summary, self.description = summary, description
         self._calls: list[Call] = []
@@ -268,9 +280,10 @@ def _signature(target: str, root: Path):
     else:
         cands = [root / (mod.replace(".", "/") + ".py"), root / mod.replace(".", "/") / "__init__.py",
                  root / "src" / (mod.replace(".", "/") + ".py")]
-        path = next((p for p in cands if p.is_file()), None)
-        if path is None:
+        found = next((p for p in cands if p.is_file()), None)
+        if found is None:
             return None                       # an installed module: can't check here
+        path = found
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
     except (OSError, SyntaxError, ValueError) as e:
@@ -328,6 +341,7 @@ class Plan:
     budget_min: int = 0
     deadline_min: int = 0
     est_min: float = 0.0
+    gpu_type: str = ""
     est_floor: bool = False
     workers_at_once: int = 1
     device: str = "cpu"
@@ -399,8 +413,9 @@ def make_plan(job: Job, cfg) -> Plan:
             kind, why = "array", f"{n} calls of similar length"
         notes.append(f"type: {kind} ({why})")
 
-    common = dict(ncalls=n, cores=cores, gpus=gpus, gpu_c=(job.gpu_c or v["job.gpu_c"]) if gpus else "",
-                  gpu_memory=job.gpu_memory or "", mem_per_core=job.mem_per_core or v["job.mem_per_core"],
+    common: dict[str, Any] = dict(ncalls=n, cores=cores, gpus=gpus, gpu_c=(job.gpu_c or v["job.gpu_c"]) if gpus else "",
+                  gpu_memory=job.gpu_memory or "", gpu_type=(job.gpu_type or "") if gpus else "",
+                  mem_per_core=job.mem_per_core or v["job.mem_per_core"],
                   modules=list(job.modules if job.modules is not None else v["job.modules"]))
     at_once_gpu = max(1, shared // gpus) if gpus else 0
     if gpus > shared:
@@ -550,6 +565,8 @@ def render(job: Job, plan: Plan, cfg, spec: str) -> tuple[str, str, str]:
             lines.append(f"#$ -l gpu_c={plan.gpu_c}")
         if plan.gpu_memory:
             lines.append(f"#$ -l gpu_memory={plan.gpu_memory}")
+        if plan.gpu_type:
+            lines.append(f"#$ -l gpu_type={plan.gpu_type}")
     lines += [f"#$ -l h_rt={hms(plan.hrt_s)}", "#$ -cwd", "#$ -j y",
               f"#$ -o logs/$JOB_NAME.$JOB_ID{'.$TASK_ID' if multi else ''}.log", ""]
     for mod in plan.modules:
@@ -575,6 +592,12 @@ def render(job: Job, plan: Plan, cfg, spec: str) -> tuple[str, str, str]:
         "[[ -n $CORES ]] || { echo \"could not choose cores\"; exit 1; }",
         f"echo \"{name} task ${{SGE_TASK_ID:-1}} on $HOSTNAME: cores $CORES, $(date)\"",
     ]
+    if plan.kind != "pool":       # pools set it per unit; here: h_rt from now, less a margin (C2-13)
+        margin = min(600, plan.hrt_s // 5)
+        lines += [
+            "# when work that checkpoints must have saved and stopped (scc_kit.deadline_left())",
+            f"export SCC_DEADLINE=$(( $(date +%s) + {plan.hrt_s - margin} ))",
+        ]
     if plan.gpus:
         lines += [
             "",
@@ -900,8 +923,9 @@ def wizard(root: Path, cfg, ask: Callable[[str], str] = input, say: Callable[[st
             say("Values for each parameter: one value, a list (0.1,0.2,0.3), a range (0..9, or 0:10 as in Python),\n"
                 "or Enter to keep the default. Text may use {other_parameter}, e.g. results/run_{seed}.npz")
         for pname, default in params:
-            a = q(f"  {pname}", "" if default is not None else None,
-                  lambda a, d=default: None if a or d is not None else "this parameter has no default")
+            def needs_value(a: str, d: object = default) -> str | None:
+                return None if a or d is not None else "this parameter has no default"
+            a = q(f"  {pname}", "" if default is not None else None, needs_value)
             if a:
                 values[pname] = parse_values(a)
         combos = math.prod(len(_values(v)) for v in values.values()) if values else 1

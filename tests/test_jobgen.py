@@ -466,3 +466,46 @@ def test_ranges_and_default_names():
     assert jobgen.name_hint("run", "bash run_all.sh") == "run_all"
     assert jobgen.name_hint("run", "Rscript --vanilla analyse.R") == "analyse"
     assert jobgen.name_hint("run", "./simulate --n 3") == "simulate"
+
+
+def _render(spec_text, tmp_path):
+    (tmp_path / "jobs").mkdir(exist_ok=True)
+    spec = tmp_path / "jobs" / "s.py"
+    spec.write_text(spec_text)
+    cfg = config.load(None, env={})
+    cfg.values["project"] = "lab"
+    [job] = jobgen.load_spec(spec, tmp_path)
+    plan = jobgen.make_plan(job, cfg)
+    return plan, jobgen.render(job, plan, cfg, "jobs/s.py")[0]
+
+
+def test_single_and_array_jobs_get_a_deadline(tmp_path):
+    """C2-13: the checkpoint advice reads $SCC_DEADLINE, which only pool units got."""
+    for kind in ("single", "array"):
+        plan, text = _render("from scc_kit import Job\n"
+                             f"Job('s', minutes=20, kind='{kind}').command('echo {{x}}', x=list(range(6)))\n", tmp_path)
+        assert plan.kind == kind
+        assert f"export SCC_DEADLINE=$(( $(date +%s) + {plan.hrt_s - min(600, plan.hrt_s // 5)} ))" in text
+
+
+def test_gpu_type_in_a_spec(tmp_path):
+    """C2-14: the skill named gpu_type; a spec now takes it."""
+    _, text = _render("from scc_kit import Job\n"
+                      "Job('s', minutes=20, gpus=1, gpu_c='8.0', gpu_type='A100').command('echo {x}', x=[1, 2])\n",
+                      tmp_path)
+    assert "#$ -l gpu_type=A100" in text and "#$ -l gpu_c=8.0" in text
+    with pytest.raises(jobgen.SpecError, match="memory suffix"):
+        jobgen.Job("t", gpus=1, gpu_type="A100-80G")
+
+
+@needs_linux
+def test_templates_set_the_deadline_from_their_h_rt(tmp_path):
+    import subprocess
+    import time
+    for name in ("TEMPLATE.sh", "TEMPLATE_single.sh"):
+        tpl = DATA / "templates" / name
+        block = re.search(r"^hrt=.*?^fi$", tpl.read_text(), re.M | re.S).group(0)
+        r = subprocess.run(["bash", "-c", block + '\necho "$SCC_DEADLINE"', str(tpl)], capture_output=True, text=True)
+        hrt = re.search(r"h_rt=(\d+):(\d+):(\d+)", tpl.read_text()).groups()
+        want = time.time() + int(hrt[0]) * 3600 + int(hrt[1]) * 60 + int(hrt[2]) - 600
+        assert abs(int(r.stdout.strip()) - want) < 30, (name, r.stdout, r.stderr)

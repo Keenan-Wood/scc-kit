@@ -320,5 +320,30 @@ test('a finished, unfetched job still needs the watcher (review X-M1)', () => {
   assert.ok(acct.needsWatcher && acct.pollReason === 'acct');
 });
 
+test('an unreadable record says so, over the last state read (review X2-5)', () => {
+  const m = summarize(rec(job('1')), { unreadable: 'Unexpected end of JSON input' });
+  assert.equal(m.kind, 'unreadable');
+  const s = ui.statusBar(m);
+  assert.equal(s.tone, 'warning');
+  assert.match(s.text, /record unreadable/);
+  assert.match(ui.tooltip(m, 'P'), /can't be read/);
+  assert.ok(ui.notices(m).some(n => n.actions.includes('Open record')));
+});
+
+test('failing fetches show as retrying, and a closed session asks to log in (review X2-8)', () => {
+  const done = job('7', { state: 'finished', finished_at: NOW - 60, fetched_at: null, tasks_running: 0, tasks_queued: 0 });
+  const r = { ...rec(done), fetch_failed_at: NOW - 30 };
+  assert.match(ui.statusBar(summarize(r)).text, /not fetched · retrying/);
+  const closed = summarize({ ...r, session_closed: NOW - 100 });
+  assert.equal(closed.kind, 'session');
+  assert.ok(ui.notices(closed).some(n => n.key.startsWith('session:') && /fetched once you open it/.test(n.text)));
+});
+
+test('hand-edited text fields stay text (review X2-18)', () => {
+  const m = summarize(rec(job('1', { description: 42, summary: ['a'] })));
+  assert.doesNotThrow(() => ui.pickEntries(m));
+  assert.equal(typeof m.active[0].job.description, 'string');
+});
+
 console.log(failures ? `${failures} failed` : 'all passed');
 process.exitCode = failures ? 1 : 0;

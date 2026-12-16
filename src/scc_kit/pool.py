@@ -256,6 +256,9 @@ class Queue:
         self.attempts = attempts
         self.stale_s = stale_hours * 3600
         self._snap = None  # type: Optional[Tuple[set, Dict[str, int], Dict[str, int]]]
+        # units seen done: done never reverts while a worker runs, so each is looked up once
+        # instead of once per pass (O(units^2) metadata calls on the shared disk; review R2-3)
+        self._done = set()  # type: set
 
     def refresh(self) -> None:
         """List the claims folder once for a pass over the units (one directory read instead
@@ -277,9 +280,14 @@ class Queue:
         self._snap = None
 
     def done(self, unit: Unit) -> bool:
+        if unit.slug in self._done:
+            return True
         if self._snap is not None and unit.slug not in self._snap[0]:
             return False
-        return (self.claims / unit.slug / "done.json").is_file()
+        if (self.claims / unit.slug / "done.json").is_file():
+            self._done.add(unit.slug)
+            return True
+        return False
 
     def failures(self, unit: Unit) -> int:
         if self._snap is not None:
@@ -316,18 +324,31 @@ class Queue:
         return take(self.claims / unit.slug, owner)
 
     def finish(self, unit: Unit, owner: Dict[str, Any], code: int, seconds: float,
-               stopped: bool) -> None:
-        """Record the outcome: done.json, or a stop/failure marker and the claim released."""
+               stopped: bool) -> int:
+        """Record the outcome: done.json, or a stop/failure marker and the claim released.
+        Returns the number of this stop or failure (0 when done)."""
         record = dict(owner, exit=code, seconds=round(seconds, 1))
         folder = self.claims / unit.slug
         if code == 0:
             (folder / "done.json").write_text(json.dumps(record), encoding="utf-8")
-            return
+            self._done.add(unit.slug)
+            return 0
         what = "stopped" if stopped else "fail"
         n = (self.stops(unit) if stopped else self.failures(unit)) + 1
         (self.claims / f"{unit.slug}.{what}{n}.json").write_text(json.dumps(record),
                                                                  encoding="utf-8")
         shutil.rmtree(folder, ignore_errors=True)
+        return n
+
+    def fail_jobs(self, unit: Unit) -> set:
+        """The jobs whose workers recorded a failure of the unit."""
+        jobs = set()
+        for path in self.claims.glob(f"{unit.slug}.fail*.json"):
+            try:
+                jobs.add(str(json.loads(path.read_text(encoding="utf-8")).get("job")))
+            except (OSError, ValueError):
+                pass
+        return jobs
 
 
 # ---------------------------------------------------------------- worker
@@ -368,6 +389,8 @@ class Worker:
                          if args.deadline else None)
         self.longest: Dict[str, float] = {}
         self.failed: set = set()  # units this worker failed: left to another worker
+        self.failed_out: set = set()  # units whose last allowed attempt failed in this worker
+        self.job = who()["job"]
         self.lock = threading.Lock()
         self.ran = 0
         self.ok = 0
@@ -426,7 +449,7 @@ class Worker:
                                    env=env)
             seconds = time.monotonic() - t0
             stopped = self.resume != 0 and code == self.resume
-            self.queue.finish(unit, owner, code, seconds, stopped)
+            n = self.queue.finish(unit, owner, code, seconds, stopped)
             print(f"=== exit {code} after {seconds:.0f} s | {unit.command}", flush=True)
             if stopped:
                 print("=== stopped before the deadline: it saved its work; resubmit to continue",
@@ -437,6 +460,8 @@ class Worker:
                     self.stopped += 1
                 elif code != 0:
                     self.failed.add(unit.slug)
+                    if n >= self.queue.attempts:
+                        self.failed_out.add(unit.slug)
                 else:
                     self.ok += 1
                     if seconds >= MIN_TIMED_S:
@@ -444,14 +469,21 @@ class Worker:
                                                       seconds / 60)
 
     def exit_status(self) -> int:
-        """1 if a unit failed out, or this worker's units failed and none finished; else
-        RESUME_EXIT if a unit stopped at the deadline; else 0. Sets stop_reason to match."""
-        failed_out = [u for u in self.units if not self.queue.done(u)
-                      and self.queue.failures(u) >= self.queue.attempts]
+        """1 if this worker's attempt failed a unit out, or a unit failed out in an earlier job
+        (the pool can't finish), or this worker's units failed and it finished none; else
+        RESUME_EXIT if a unit stopped at the deadline; else 0. Sets stop_reason to match.
+        A unit another worker of this job failed out fails that worker's task only, so the job
+        reads "1 failed" for one failed unit, not every later worker (review D2-3)."""
+        out = [u for u in self.units if u.slug in self.failed_out]
+        out += [u for u in self.units if u.slug not in self.failed_out and not self.queue.done(u)
+                and self.queue.failures(u) >= self.queue.attempts
+                and self.job not in self.queue.fail_jobs(u)]
         mine = [u for u in self.units if u.slug in self.failed and not self.queue.done(u)]
-        if failed_out or (mine and not self.ok):
-            n = len(failed_out) or len(mine)
-            self.stop_reason = f"{n} unit(s) failed" + (" out" if failed_out else "")
+        if out:
+            self.stop_reason = f"{len(out)} unit(s) failed out"
+            return 1
+        if mine and not self.ok:
+            self.stop_reason = f"{len(mine)} unit(s) failed"
             return 1
         return self.resume if self.stopped else 0
 

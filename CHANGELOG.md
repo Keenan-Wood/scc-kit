@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.2.0
+
+The rest of the second code review: the engine's edge cases, the job record and pools, a closer Claude Code guard, the extension, and CI hardening.
+
+- **Any login shell.** Remote work that isn't one plain command goes to `bash -s` on standard input, and the env setup uses `env VAR=value`, so a tcsh or zsh login shell on the SCC no longer breaks env setup or the accounting records. `scc doctor` shows the login shell.
+- **Checks before submitting.**
+  - A tasks or units file is checked against the real upload set: a `.sccignore` rule for its folder (`/data/`) is caught too.
+  - `TASKS=${TASKS:-…}` and other values with a variable get a warning, not a refusal.
+  - `-t N` is accepted; `-t 1-10:0`, `-t 08-09`, `-tc 08` and an overflowing h_rt are read correctly or refused.
+  - `module load a && module load b` gives both modules to the env build.
+  - A script's own `#$ -hold_jid` is kept when the kit adds the env build's.
+  - SCC-INCLUDE previews report rsync errors; only the tasks or units file the script reads is checked for CRLF.
+- **Python envs on the SCC.**
+  - Jobs moved to a new build keep their other holds.
+  - A failed build of an older lockfile that jobs still wait for is reported at the next submit, or cleaned up when nothing waits.
+  - uv's cache is pruned after an env is removed, so the space comes back; the env lock waits at most 15 minutes.
+- **Fetching.** Jobs submitted before `remote_dir` changed are fetched from where they ran. Once per kit version, the submit looks for credential files an older version uploaded to `remote_dir`, and lists them.
+- **Pools.** Only the worker whose attempt failed a unit out exits 1, so one bad unit reads as one failed task. Workers stop re-checking units they've seen finished. Core pinning treats nearly idle cores alike, so tasks that start together spread out.
+- **Jobs.** Single and array jobs (generated, and the templates) export `SCC_DEADLINE` (h_rt less a margin), as pool units had: the checkpoint advice works in every job. Specs take `gpu_type=`.
+- **The job record.** New files follow the umask; archived jobs are listed once; the task log rotates to `tasks.log.1` instead of losing lines.
+- **Claude Code.**
+  - The guard reads redirections, and the command strings of `watch`, `flock`, `script -c` and `cmd /c`; it allows `jobs cancel --check`, `git log --grep=sshCommand` and `cat < scc-submit`; its parse time grows linearly (52 KB in under 3 s).
+  - The PowerShell tool is checked too (matcher `Bash|PowerShell`).
+  - `scc init` refuses a `.claude/settings.json` it can't merge, before writing anything; removes only rules it added (listed in `.claude/.scc-kit.json`); backs up files it removes; writes rules in the `Bash(cmd *)` form.
+  - `/restricted/` read denials follow `fetch_dirs`, are written from the project root (`Read(/results/**)`), and switch on or off at once with `scc config set remote_dir`.
+  - `scc doctor` checks the rules, the guard's registration and file, `disableAllHooks`, and warns when a `/restricted/` project is in a cloud-synced folder (so do preview and submit).
+  - The skill: its rule no longer depends on the hook; restricted data reads are worded for what is actually denied.
+- **VS Code extension.**
+  - An unreadable job record shows a warning (with the last state read) instead of "no tracked jobs".
+  - Finished jobs whose fetch keeps failing show "not fetched · retrying"; with the session closed, you are asked to log in.
+  - A record change during a load is no longer missed; a folder added or removed later starts or stops the status bar cleanly, and tasks follow it.
+  - The submit picker is offered only for the check that just ran, for the same script; the watcher's heartbeat is judged by this computer's clock.
+  - Failures of background starts and tasks are logged; the CLI prompts have Retry and Show Log, and per-reason "Don't Show Again"; the update prompt can be dismissed per version and shows progress.
+  - Settings open by their Windows path from the CLI (no guessed WSL distro); "set up project" is offered only in Python projects.
+- **CI and releases.**
+  - The release workflow tests and builds with a read-only token in one job; a second job attests the files (`gh attestation verify`) and publishes the release with its files attached.
+  - `uv.lock` is committed and the CI tools pinned; Dependabot also updates `uv.lock`, with a week's cooldown.
+  - New checks: mypy, `tsc --checkJs` for the extension, shellcheck at every level, zizmor; the integration test drives the real submit picker.
+  - PEP 639 licence metadata.
+
 ## 1.1.1
 
 Fixes from the second code review: the High findings, a guard that fails closed, and small fixes.

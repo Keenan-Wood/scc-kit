@@ -34,19 +34,32 @@ scc_session_ok() { # close a master whose connection died, so the next ssh logs 
   ssh -O exit "$SCC_HOST" 2>/dev/null || ssh -O stop "$SCC_HOST" 2>/dev/null || true
 }
 
+remote_bash() { # SCRIPT [ARG...]: run a bash script on the login node, whatever the login shell
+  # (BU users may switch theirs to tcsh or zsh, which can't read bash loops or VAR=value cmd).
+  # The script goes to `bash -s` on standard input; the login shell reads only `bash -s --`
+  # and plain, quoted arguments (review E2-5).
+  local body=$1 cmd="bash -s --"; shift
+  (( $# )) && cmd+=$(printf ' %q' "$@")
+  # shellcheck disable=SC2029  # the remote command line is built on purpose: its values are checked or %q-quoted
+  ssh "${SSH_OPTS[@]}" "$SCC_HOST" "$cmd" <<< "$body"
+}
+
 job_digest() { # SCRIPT -> a short hash of the script and the TASKS/UNITS file it reads
   local s=${1//\\//} f files=()
   [[ -f $s ]] || return 0
   files=("$s")
-  for f in $(sed -nE "s/^(TASKS|UNITS)=[\"']?([^\"' #\$]+).*/\\2/p" "$s"); do [[ -f $f ]] && files+=("$f"); done
+  while IFS= read -r f; do [[ -f $f ]] && files+=("$f"); done < <(companion_files "$s")   # no globbing
   sha256sum "${files[@]}" | sha256sum | cut -c1-16
+}
+
+plain_remote_dir() { # DIR: only plain path characters under the project spaces, no '..'
+  [[ $1 =~ ^/(projectnb|restricted|project)/[A-Za-z0-9._+/-]+$ && /$1/ != */../* && /$1/ != */./* && $1 != *//* ]]
 }
 
 remote_dir_ok() { # REMOTE_DIR reaches remote commands: only plain path characters, no '..'
   # (the scc command checks this too; this guards the engine on its own)
   [[ -n ${REMOTE_DIR:-} ]] || die "remote_dir isn't set: scc config set remote_dir /projectnb/LAB/YOU/PROJECT"
-  [[ $REMOTE_DIR =~ ^/(projectnb|restricted|project)/[A-Za-z0-9._+/-]+$ && /$REMOTE_DIR/ != */../* \
-     && /$REMOTE_DIR/ != */./* && $REMOTE_DIR != *//* ]] \
+  plain_remote_dir "$REMOTE_DIR" \
     || die "remote_dir '$REMOTE_DIR' must be a plain path under /projectnb, /project or /restricted (letters, digits, . _ + - /)"
 }
 
@@ -58,20 +71,32 @@ fetch_dirs() { # FETCH_DIRS as an array, without glob expansion
   set +f
 }
 
-fetch() { # copy FETCH_DIRS back; fails if any rsync fails (a folder not on the SCC yet is empty)
-  local rc=0 d err st
+fetch() { # copy FETCH_DIRS back; fails if any rsync fails (a folder not on the SCC yet is empty).
+  # From remote_dir, and from the remote_dir of finished, unfetched jobs submitted from another
+  # one (remote_dir changed meanwhile; review E2-6), so their results aren't marked fetched unread.
+  local rc=0 d err st rd
+  local -a dirs=()
   remote_dir_ok; fetch_dirs
-  for d in "${FETCH[@]}"; do
-    mkdir -p -- "$d"
-    st=0; err=$(rsync -azs "$SCC_HOST:$REMOTE_DIR/$d/" "$d/" 2>&1) || st=$?
-    if (( st == 0 )); then continue; fi
-    if (( st == 24 )); then          # files vanished while copying (a running pool's claims)
-      echo " ($d/: some files changed on the SCC while copying; the rest came back)"
-    elif [[ $err == *"change_dir \"$REMOTE_DIR/$d"*"\" failed: No such file or directory"* ]]; then
-      echo " (no $d/ on the SCC yet: nothing to fetch)"
-    else
-      printf '%s\n' "$err" >&2; warn "nothing fetched from $d/ (rsync exit $st)"; rc=1
-    fi
+  dirs=("$REMOTE_DIR")
+  while IFS= read -r rd; do
+    [[ -n $rd && $rd != "$REMOTE_DIR" ]] || continue
+    if plain_remote_dir "$rd"; then dirs+=("$rd")
+    else warn "a job's remote_dir '$rd' in the job record isn't a plain path: not fetched from"; rc=1; fi
+  done < <("${JOBS[@]}" remote-dirs 2>/dev/null || true)
+  for rd in "${dirs[@]}"; do
+    [[ $rd == "$REMOTE_DIR" ]] || echo " (also fetching from $rd, where earlier jobs ran)"
+    for d in "${FETCH[@]}"; do
+      mkdir -p -- "$d"
+      st=0; err=$(rsync -azs "$SCC_HOST:$rd/$d/" "$d/" 2>&1) || st=$?
+      if (( st == 0 )); then continue; fi
+      if (( st == 24 )); then          # files vanished while copying (a running pool's claims)
+        echo " ($d/: some files changed on the SCC while copying; the rest came back)"
+      elif [[ $err == *"change_dir \"$rd/$d"*"\" failed: No such file or directory"* ]]; then
+        echo " (no $d/ on the SCC yet$([[ $rd == "$REMOTE_DIR" ]] || echo " in $rd"): nothing to fetch)"
+      else
+        printf '%s\n' "$err" >&2; warn "nothing fetched from $d/ (rsync exit $st)"; rc=1
+      fi
+    done
   done
   return $rc
 }
@@ -97,6 +122,7 @@ keepalive() { # keep WSL running while the SSH session or the polling loop needs
 refresh_cluster() { # force|stale: your quota rules and GPU totals, reduced on the login node
   # by scc_info.py (no other users' names, no hostnames) and kept in your user cache.
   if [[ ${1:-} != force ]] && ! "$SCC_PY" -m scc_kit.cluster stale; then return 0; fi
+  # shellcheck disable=SC2029  # the remote command line is built on purpose: its values are checked or %q-quoted
   if ! "$SCC_PY" -m scc_kit.cluster remote-script \
       | ssh "${SSH_OPTS[@]}" "$SCC_HOST" "python3 - $(printf %q "$PROJECT")" \
       | "$SCC_PY" -m scc_kit.cluster save; then
@@ -119,7 +145,8 @@ queue_check() { # qstat; update the job record; record qacct and fetch for jobs 
     || { echo "✗ unexpected job IDs from the job record ('$finished'): nothing sent to the SCC" >&2; return 1; }
   echo "finished: $finished, recording task results (qacct) and fetching"
   # one ssh call for all finished jobs
-  if acct=$(ssh "${SSH_OPTS[@]}" "$SCC_HOST" "for j in $finished; do echo \"### \$j\"; qacct -j \$j 2>&1; done; true"); then
+  # shellcheck disable=SC2086,SC2016  # IDs checked above: one word each; the script's $ are the SCC's
+  if acct=$(remote_bash 'for j in "$@"; do echo "### $j"; qacct -j "$j" 2>&1; done; true' $finished); then
     printf '%s\n' "$acct" | "${JOBS[@]}" acct || warn "couldn't record qacct output"
   else
     warn "qacct failed; per-task results not recorded"
@@ -137,7 +164,7 @@ record_ok() { # the job record must be readable before a submit: else the job ru
 
 track_build() { # BUILD_ID SUMMARY: track a just-submitted env build job (its log comes back to logs/)
   "${JOBS[@]}" register --id "$1" --name "scc_env_$ENV_KEY" --script "" --hrt "$ENV_BUILD_HRT" \
-    --slots "$ENV_BUILD_CORES" --summary "$2" || warn "couldn't track the env build job $1"
+    --slots "$ENV_BUILD_CORES" --summary "$2" --remote-dir "$REMOTE_DIR" || warn "couldn't track the env build job $1"
 }
 
 cancel() { # qdel one tracked, active job of this project; then record and fetch it
@@ -150,6 +177,7 @@ cancel() { # qdel one tracked, active job of this project; then record and fetch
     [[ $ok == [yY] ]] || die "not cancelled"
   fi
   scc_session_ok
+  # shellcheck disable=SC2029  # the remote command line is built on purpose: its values are checked or %q-quoted
   ssh "${SSH_OPTS[@]}" "$SCC_HOST" "qdel $id" || die "qdel failed; job $id not cancelled"
   "${JOBS[@]}" cancel --id "$id"
   for i in 1 2 3 4 5 6; do            # killed tasks pass through state dr; wait up to 60 s
@@ -271,11 +299,12 @@ record_ok                           # an unreadable record would leave the job u
 prepare_job "${1:-}"                # dies on errors; shows the upload set
 if active=$("${JOBS[@]}" active 2>/dev/null) && [[ -n $active ]]; then
   # remote_dir is one mirror: tasks that haven't started yet run whatever is there when they do
-  warn "job(s) $(echo $active) of this project haven't finished: their tasks that start after this upload run the code and task files it brings"
+  warn "job(s) $active of this project haven't finished: their tasks that start after this upload run the code and task files it brings"
 fi
 
 scc_session_ok                      # a dead session would hang the next ssh ~15 min
-echo " current jobs: $(ssh "${SSH_OPTS[@]}" "$SCC_HOST" 'qstat -u $USER | awk "NR > 2 { print \$1 }" | sort -u | wc -l')"
+# shellcheck disable=SC2016  # the script's $ are for the SCC's bash
+echo " current jobs: $(remote_bash 'qstat -u "$USER" | awk "NR > 2 { print \$1 }" | sort -u | wc -l')"
 if (( ! yes )); then
   read -rp "Copy project to $SCC_HOST:$REMOTE_DIR and submit? [y/N] " ok < /dev/tty
   [[ $ok == [yY] ]] || die "cancelled"
@@ -287,7 +316,30 @@ kitdir=$REMOTE_DIR/.scc-kit/$SCC_KIT_VERSION
 fetch_dirs                          # made now, so a fetch finds them even if a job writes none
 mkdirs="$(printf %q "$REMOTE_DIR") $(printf %q "$kitdir")"
 for d in "${FETCH[@]}"; do mkdirs+=" $(printf %q "$REMOTE_DIR/$d")"; done
+# shellcheck disable=SC2029  # the remote command line is built on purpose: its values are checked or %q-quoted
 ssh "${SSH_OPTS[@]}" "$SCC_HOST" "mkdir -p $mkdirs" || die "couldn't create $REMOTE_DIR on the SCC; job not submitted"
+# Credentials an older kit uploaded (before it kept them back in subfolders, or knew their
+# names) stay in remote_dir, as uploads never delete. Look for them once per kit version (E2-11).
+if [[ $(cat .scc/secrets-checked 2>/dev/null || true) != "$SCC_KIT_VERSION" ]]; then
+  pats=(); for s in "${SECRETS[@]}"; do pats+=("${s%/}"); done
+  prune=(.envs .scc-kit "${FETCH[@]}")
+  # shellcheck disable=SC2016  # the script runs on the SCC: its $ are for the remote bash
+  found=$(remote_bash '
+d=$1; n=$2; shift 2
+cd "$d" 2>/dev/null || exit 0
+prune=(); for ((i = 0; i < n; i++)); do prune+=(-path "./$1" -o); shift; done
+expr=()
+for p in "$@"; do
+  case $p in */*) expr+=(-o -ipath "*/$p" -o -ipath "*/$p/*");; *) expr+=(-o -iname "$p");; esac
+done
+find . \( "${prune[@]}" -false \) -prune -o \( -false "${expr[@]}" \) -print 2>/dev/null | head -20
+' "$REMOTE_DIR" "${#prune[@]}" "${prune[@]}" "${pats[@]}") || found=""
+  if [[ -n $found ]]; then
+    warn "these files in $REMOTE_DIR on the SCC look like credentials or keys (uploaded before the kit kept them back?); delete them there:"
+    while IFS= read -r f; do echo "   ${f#./}"; done <<< "$found"
+  fi
+  mkdir -p .scc; echo "$SCC_KIT_VERSION" > .scc/secrets-checked
+fi
 "${RSYNC_UP[@]}" "${EXCLUDES[@]}" ./ "$SCC_HOST:$REMOTE_DIR/" || die "upload failed; job not submitted"
 for p in "${INCLUDES[@]}"; do      # ignored paths this job needs (# SCC-INCLUDE:)
   "${RSYNC_UP[@]}" -R "${BASE_EXCLUDES[@]}" -- "$p" "$SCC_HOST:$REMOTE_DIR/" || die "upload of $p failed; job not submitted"
@@ -301,12 +353,15 @@ if [[ -n $ENV_KEY ]]; then
   envvars+=" ENV_PLAN=$(printf %q "${ENV_PLAN:-login}") ENV_MODULES=$(printf %q "$ENV_MODULES")"
   envvars+=" PROJECT=$(printf %q "$PROJECT") REQUIRE_BUYIN=$(printf %q "$REQUIRE_BUYIN")"
   envvars+=" ENV_CORES=$ENV_BUILD_CORES ENV_HRT=$ENV_BUILD_HRT MAX_HRT=$(printf %q "$MAX_HRT")"
-  envline=$(ssh "${SSH_OPTS[@]}" "$SCC_HOST" "cd $(printf %q "$REMOTE_DIR") && $envvars bash -l $(printf %q "$kitdir/scc-env")" | tail -n 1) \
+  # `env VAR=value cmd` reads the same in every login shell (tcsh has no VAR=value cmd; E2-5)
+  # shellcheck disable=SC2029  # the remote command line is built on purpose: its values are checked or %q-quoted
+  envline=$(ssh "${SSH_OPTS[@]}" "$SCC_HOST" "cd $(printf %q "$REMOTE_DIR") && env $envvars bash -l $(printf %q "$kitdir/scc-env") < /dev/null" | tail -n 1) \
     || die "python env setup failed; job not submitted"
   read -r kind a1 a2 a3 <<< "$envline"
   case $kind in
     READY) envpath=$a1;;
-    HOLD)  build_id=$a1 build_new=$a2 envpath=$a3; hold="-hold_jid $build_id";;
+    # the command line's -hold_jid replaces the script's own: keep both (review E2-10)
+    HOLD)  build_id=$a1 build_new=$a2 envpath=$a3; hold="-hold_jid $(printf %q "$build_id${hold_jid:+,$hold_jid}")";;
     *)     envpath="";;
   esac
   [[ $envpath == /* ]] || die "python env setup gave no path ('$envline'); job not submitted"
@@ -318,6 +373,7 @@ fi
   || die "unexpected characters in the job's settings ('$qsub_vars'); job not submitted"
 rm -f .scc/submit-check.json         # a confirmation is used once
 st=0
+# shellcheck disable=SC2029  # the remote command line is built on purpose: its values are checked or %q-quoted
 out=$(ssh "${SSH_OPTS[@]}" "$SCC_HOST" "cd $(printf %q "$REMOTE_DIR") && mkdir -p logs && qsub $hold -v $(printf %q "$qsub_vars") $(printf %q "$script")" 2>&1) \
   || st=$?
 echo "$out"
@@ -336,7 +392,7 @@ echo "$(date '+%F %T')  $script  $ver  $out" >> .scc/submissions.log
 if [[ $out =~ Your\ job(-array)?\ ([0-9]+)[^\ ]*\ \(\"([^\"]*)\"\) ]]; then
   "${JOBS[@]}" register --id "${BASH_REMATCH[2]}" --name "${BASH_REMATCH[3]}" \
     --script "$script" --hrt "$hrt" --ntasks "$ntasks" --tc "${tc:-1}" \
-    --tasks "${t:-}" --slots "$slots" --gpus "${gpus:-0}" \
+    --tasks "${t:-}" --slots "$slots" --gpus "${gpus:-0}" --remote-dir "$REMOTE_DIR" \
     || warn "job submitted, but local tracking failed"
   if [[ $build_new == new ]]; then     # track the env build job too
     track_build "$build_id" "Python env build from uv.lock (needs compiling); job ${BASH_REMATCH[2]} waits for it"

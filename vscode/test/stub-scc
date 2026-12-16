@@ -14,7 +14,8 @@ case "$1" in
     while [[ $# -gt 0 && $1 != -- ]]; do shift; done; shift
     if [[ ${1:-} == submit && ${2:-} == --precheck ]]; then
       mkdir -p .scc
-      printf '{"script": "%s", "at": %s, "points": ["array 4 tasks"], "warnings": []}\n' "$3" "$(date +%s)" > .scc/submit-check.json
+      printf '{"script": "%s", "at": %s, "to": "scc:/projectnb/lab/me/proj", "digest": "0", "points": ["array 4 tasks"], "warnings": []}\n' \
+        "$3" "$(date +%s)" > .scc/submit-check.json
       exit "$(cat scc-check-exit.txt 2>/dev/null || echo 0)"
     fi;;
 esac

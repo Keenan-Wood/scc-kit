@@ -1,7 +1,16 @@
-# Keeps the SHA-pinned actions in .github/workflows up to date (one PR a week at most).
+# Keeps the SHA-pinned actions and the locked dev tools (uv.lock) up to date, one PR a week at
+# most per ecosystem, after a cooldown so a release that is pulled within days never lands here.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

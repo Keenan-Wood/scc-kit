@@ -23,7 +23,7 @@ job.map("src/model.py:run_case", phi=[0.1, 0.2, 0.3], seed=range(10),
 ## Settings (`Job(...)` keywords; anything left out comes from `scc config`, table `job`)
 - `minutes`: typical minutes per call. Leave it out only to make a pilot.
 - `max_minutes`: the longest a call may take, when times vary a lot (makes a worker pool).
-- `cores`, `gpus`, `gpu_c`, `gpu_memory`, `mem_per_core`: per call (per array task). Read gpu.md before setting `gpus`.
+- `cores`, `gpus`, `gpu_c`, `gpu_memory`, `gpu_type`, `mem_per_core`: per call (per array task). Read gpu.md before setting `gpus`.
 - `kind`: `"auto"` (default), `"array"`, `"pool"` or `"single"`.
 - `h_rt`: overrides the computed limit (`"H:MM:SS"`); normally leave it to `scc new`.
 - `includes`: paths in `.sccignore` that the calls read (they become `# SCC-INCLUDE:` lines).

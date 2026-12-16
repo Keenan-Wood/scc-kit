@@ -4,11 +4,11 @@ dynamic = ["version"]
 description = "Prepare, submit and track BU SCC batch jobs from WSL and VS Code"
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Keenan Wood" }]
 dependencies = ["tomlkit>=0.12"]   # comment- and layout-preserving edits of settings files
 classifiers = [
-    "License :: OSI Approved :: MIT License",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
 ]
@@ -22,7 +22,7 @@ Changelog = "https://github.com/Keenan-Wood/scc-kit/blob/main/CHANGELOG.md"
 scc = "scc_kit.cli:main"
 
 [build-system]
-requires = ["hatchling>=1.21"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [tool.hatch.version]
@@ -39,10 +39,16 @@ include = ["src/", "vscode/", "tests/", "hatch_build.py", "README.md", "CHANGELO
 exclude = ["vscode/test/", "src/scc_kit/data/scc-jobs.vsix"]
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "mypy>=1.10"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["src/scc_kit"]
+ignore_missing_imports = true
+check_untyped_defs = false
 
 [tool.uv]
 link-mode = "copy"

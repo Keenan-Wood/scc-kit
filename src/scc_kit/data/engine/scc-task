@@ -8,7 +8,8 @@
 # (for tasks whose output is the point, like job status).
 # Unless --nolog, the command and its output are appended to .scc/tasks.log with a header
 # and the exit status. Passwords and Duo prompts go straight to the terminal (/dev/tty),
-# never through here, so they are not logged. The log keeps its last ~1 MB.
+# never through here, so they are not logged. At 1 MB the log moves to tasks.log.1 and a new one
+# starts (the one before that is dropped).
 set -uo pipefail
 cd "${SCC_ROOT:?run this through the scc command}" || exit 1
 
@@ -38,12 +39,12 @@ start=$(date +%s)
 if (( log )); then
   LOG=.scc/tasks.log
   mkdir -p .scc
-  if [[ -f $LOG ]] && (( $(wc -c < "$LOG") > 1048576 )); then   # keep the last ~512 KB
-    # under a lock, so a line another task appends meanwhile isn't lost
+  if [[ -f $LOG ]] && (( $(wc -c < "$LOG") > 1048576 )); then
+    # Rotate by renaming, under a lock: a task still writing keeps writing into the renamed
+    # file, so no line is lost (truncating in place lost lines written meanwhile; review E2-12)
     ( flock 7
-      if (( $(wc -c < "$LOG") > 1048576 )); then
-        tail -c 524288 "$LOG" | sed '1d' > "$LOG.$$" && cat "$LOG.$$" > "$LOG"; rm -f "$LOG.$$"
-      fi ) 7> "$LOG.lock"
+      if [[ -f $LOG ]] && (( $(wc -c < "$LOG") > 1048576 )); then mv -f "$LOG" "$LOG.1"; fi
+    ) 7> "$LOG.lock"
   fi
   printf '\n=== %s  %s: %s\n' "$(date '+%F %T')" "$name" "$*" >> "$LOG"
   "$@" 2>&1 | tee -a "$LOG"

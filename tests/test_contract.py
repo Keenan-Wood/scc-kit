@@ -31,12 +31,28 @@ def tasks():
 
 
 def parses(argv):
+    """As cli.main reads it: config's flags first, `task NAME -- SUBCOMMAND ...` split at --,
+    and nothing left over: an unknown or renamed flag fails (review X2-9)."""
+    argv = cli.config_flags_first(list(argv))
+    rest = None
+    if argv[:1] == ["task"] and "--" in argv:
+        rest, argv = argv[argv.index("--") + 1:], argv[:argv.index("--")]
     try:
-        cli.make_parser().parse_known_args(argv)
+        cli.make_parser().parse_args(argv)
     except SystemExit as e:
         if e.code == 0:                       # --version and --help exit 0: accepted
             return
         raise AssertionError(f"scc {' '.join(argv)}: argparse refused it ({e.code})") from None
+    if rest is not None:
+        parses(rest)
+
+
+@pytest.mark.parametrize("argv", [["submit", "--precheckX", "jobs/x.sh"], ["cancel", "123", "--yess"],
+                                  ["config", "show", "--jsn"], ["watch", "--strt"], ["dashboard", "--opn"],
+                                  ["task", "t", "--", "submit", "--yess", "jobs/x.sh"]])
+def test_a_renamed_flag_fails_here(argv):
+    with pytest.raises(AssertionError):
+        parses(argv)
 
 
 def test_every_task_is_found():
@@ -59,3 +75,28 @@ def test_task_command_lines_parse(name):
 def test_background_command_lines_parse(argv):
     assert re.search(r"\[" + r",\s*".join(f"'{a}'" for a in argv) + r"\]", EXT), argv   # still used as written
     parses(argv)
+
+
+def test_the_json_the_extension_reads(tmp_path, monkeypatch, capsys):
+    """X2-9: the keys of `scc config path --json` and the version line the extension reads."""
+    monkeypatch.setenv("SCC_USER_CONFIG", str(tmp_path / "user.toml"))
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(["config", "path", "--json"]) == 0
+    import json
+    out = json.loads(capsys.readouterr().out)
+    assert {"user", "project", "project_table", "user_win", "project_win"} <= set(out)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--version"])
+    assert e.value.code in (0, None)
+    assert re.search(r"scc-kit (\S+)", capsys.readouterr().out)
+    # the extension reads these keys of .scc/submit-check.json (written by scc-submit --precheck)
+    assert all(k in EXT for k in ("check.script", "check.points", "check.warnings", "check.to"))
+
+
+def test_install_lines_name_this_version():
+    """X2-17: the README and walkthrough install lines name the current release."""
+    from scc_kit import __version__
+    root = Path(__file__).resolve().parent.parent
+    for f in (root / "README.md", root / "vscode" / "walkthrough" / "install.md"):
+        lines = [ln for ln in f.read_text(encoding="utf-8").splitlines() if "uv tool install git+" in ln and "@v" in ln]
+        assert lines and all(f"@v{__version__}" in ln or "@vX.Y.Z" in ln for ln in lines), (f, lines)

@@ -33,7 +33,7 @@ def test_scc_info_is_python36_and_stdlib():
     src = Path(scc_info.__file__).read_text()
     ast.parse(src, feature_version=(3, 6))
     imports = {n.names[0].name.split(".")[0] for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Import)}
-    assert imports <= {"json", "os", "re", "subprocess", "sys", "time"}
+    assert imports <= {"json", "os", "pwd", "re", "subprocess", "sys", "time"}
 
 
 def test_only_rules_for_me_and_my_project():

@@ -91,6 +91,8 @@ const LIVE = [];
 const now = () => Date.now() / 1000;
 
 // ---------------------------------------------------------------- helpers (text only, never HTML)
+// a relative link to a file: each path segment encoded (# ? % and spaces in names)
+function encodePath(p) { return String(p).split("/").map(encodeURIComponent).join("/"); }
 function el(tag, props, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(props || {})) {
@@ -263,7 +265,7 @@ function details(j, tasks) {
   add("Script", j.script || "–");
   if (j.est) add("Estimate", j.est);
   const jobLogs = (j.logs || []).filter(l => !l.task);
-  if (jobLogs.length) add("Log", ...jobLogs.map(l => el("a", { href: l.path }, l.path.split("/").pop())));
+  if (jobLogs.length) add("Log", ...jobLogs.map(l => el("a", { href: encodePath(l.path) }, l.path.split("/").pop())));
   return el("dl", {}, items);
 }
 
@@ -288,7 +290,7 @@ function taskTable(j, tasks) {
     el("td", {}, t.cpu != null && t.wall ? (t.cpu / t.wall).toFixed(1) + (t.slots ? " / " + t.slots : "") : "–"),
     el("td", { title: t.why || "" }, t.exit != null ? String(t.exit) : "–"),
     el("td", {}, t.maxvmem || "–"),
-    el("td", {}, logOf[t.id] ? el("a", { href: logOf[t.id] }, "log") : "")));
+    el("td", {}, logOf[t.id] ? el("a", { href: encodePath(logOf[t.id]) }, "log") : "")));
   const key = "open-" + j.id;
   const d = el("details", { open: sessionGet(key) ? "" : null },
     el("summary", {}, "Task details"),

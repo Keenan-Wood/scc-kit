@@ -39,6 +39,13 @@ if [[ -n ${SCC_ENV:-} ]]; then
 fi
 
 export OMP_NUM_THREADS=${NSLOTS:-1}
+# SCC_DEADLINE: when work that checkpoints must have saved and stopped: this job's h_rt from
+# now, less 10 minutes (Python: scc_kit.deadline_left(); README "Checkpoints")
+hrt=$(sed -nE 's/^#\$ .*h_rt=([0-9]*):([0-9]*):([0-9]*).*/\1 \2 \3/p' "$0" | awk 'NR == 1')
+if [[ -n $hrt ]]; then
+  read -r h m s <<< "$hrt"
+  export SCC_DEADLINE=$(( $(date +%s) + 10#${h:-0} * 3600 + 10#${m:-0} * 60 + 10#${s:-0} - 600 ))
+fi
 echo "job $JOB_ID on $HOSTNAME with ${NSLOTS:-1} core(s), started $(date)"
 
 python run_case.py --out results/NAME.npz

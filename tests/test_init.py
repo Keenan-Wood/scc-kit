@@ -17,8 +17,8 @@ def test_fresh_project_files(proj):
     assert (proj / "CLAUDE.md").read_text().strip().endswith(POINTER)
     settings = json.loads((proj / ".claude" / "settings.json").read_text())
     s = settings["permissions"]
-    assert "Bash(scc preview:*)" in s["ask"] and "Bash(scc new:*)" in s["ask"]       # they run spec Python
-    assert "Bash(scc preview:*)" not in s["allow"] and "Bash(scc submit:*)" in s["deny"]
+    assert "Bash(scc preview *)" in s["ask"] and "Bash(scc new *)" in s["ask"]       # they run spec Python
+    assert "Bash(scc preview *)" not in s["allow"] and "Bash(scc submit *)" in s["deny"]
     guard = proj / ".claude" / "hooks" / "scc-guard.sh"
     assert guard.is_file() and "@@" not in guard.read_text()
     cmds = [h["command"] for e in settings["hooks"]["PreToolUse"] for h in e["hooks"]]
@@ -38,7 +38,7 @@ def test_settings_from_an_older_kit_are_moved_to_ask(proj, scc):
     scc(proj, "init", "--yes", "--extension", "no")                          # twice: no duplicates
     s = json.loads(p.read_text())
     assert "Bash(scc new:*)" not in s["permissions"]["allow"] and "Bash(make:*)" in s["permissions"]["allow"]
-    assert "Bash(scc new:*)" in s["permissions"]["ask"]
+    assert "Bash(scc new *)" in s["permissions"]["ask"] and "Bash(scc new:*)" not in s["permissions"]["ask"]
     cmds = [h["command"] for e in s["hooks"]["PreToolUse"] for h in e["hooks"]]
     assert cmds == ["mine.sh", 'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/scc-guard.sh"']
 
@@ -59,7 +59,8 @@ def test_guard_entry_and_rules_from_1_1_0_are_upgraded(proj, scc):
     ask = s["permissions"]["ask"]
     assert "Write(scc.toml)" not in ask and "Edit(scc.toml)" not in ask
     assert {"Edit(/scc.toml)", "Edit(/.scc/**)", "Edit(/.claude/**)", "Edit(/.sccignore)"} <= set(ask)
-    assert "Bash(uv run -m scc_kit:*)" in s["permissions"]["deny"]
+    assert "Bash(uv run -m scc_kit *)" in s["permissions"]["deny"]
+    assert not [r for r in s["permissions"]["deny"] if r.endswith(":*)")]          # the old form replaced
     assert "0 change(s)" in scc(proj, "init", "--yes", "--extension", "no").stdout
 
 
@@ -128,7 +129,7 @@ def test_migration(tmp_path, scc):
     s = json.loads((p / ".claude" / "settings.json").read_text())["permissions"]
     flat = s["allow"] + s["deny"]
     assert not any("tools/scc" in r for r in flat) and "Bash(wsl *)" not in flat
-    assert "Bash(make:*)" in s["allow"] and "Bash(scc submit:*)" in s["deny"]
+    assert "Bash(make:*)" in s["allow"] and "Bash(scc submit *)" in s["deny"]
     # CLAUDE.md: the section is now one pointer; the rest kept
     md = (p / "CLAUDE.md").read_text()
     assert md.count("## SCC batch jobs") == 1 and POINTER in md and "Keep this." in md and "And this." in md
@@ -257,12 +258,78 @@ def test_restricted_projects_keep_outputs_from_claude(proj, scc, env):
     home = Path(env["HOME"])
     (home / ".ssh" / "config").write_text("Host scc\n  HostName scc1.bu.edu\nHost scc4\n  HostName scc4.bu.edu\n")
     settings = proj / ".claude" / "settings.json"
-    assert "Read(./results/**)" not in settings.read_text()
+    assert "Read(/results/**)" not in settings.read_text()
+    # S2-2: on at once, not only at the next `scc init`; C2-11: from the project root
     scc(proj, "config", "set", "remote_dir", "/restricted/projectnb/lab/me/proj")
+    deny = json.loads(settings.read_text())["permissions"]["deny"]
+    assert "Read(/results/**)" in deny and "Read(/logs/**)" in deny
+    scc(proj, "config", "set", "fetch_dirs", "results logs out")        # follows fetch_dirs
+    assert "Read(/out/**)" in json.loads(settings.read_text())["permissions"]["deny"]
     scc(proj, "config", "set", "host", "scc4")
     scc(proj, "init", "--yes", "--extension", "no")
-    deny = json.loads(settings.read_text())["permissions"]["deny"]
-    assert "Read(./results/**)" in deny and "Read(./logs/**)" in deny
     scc(proj, "config", "set", "remote_dir", "/projectnb/lab/me/proj")
+    assert "Read(/" not in settings.read_text()
+
+
+def test_init_refuses_settings_it_cant_merge(proj, scc):
+    """C2-9: an unreadable or oddly shaped settings file left the project unprotected (or
+    crashed init after writing half of it); now init stops first and says what to fix."""
+    p = proj / ".claude" / "settings.json"
+    for bad in ('{"permissions": {"allow": ["Bash(make test)"]', '{"permissions": null}', "[]",
+                '{"hooks": {"PreToolUse": {"matcher": "Bash"}}}', '{"permissions": {"deny": "Bash(ssh:*)"}}'):
+        p.write_text(bad)
+        r = scc(proj, "init", "--yes", "--extension", "no", check=False)
+        assert r.returncode == 1 and ".claude/settings.json" in r.stderr and "Traceback" not in r.stderr, (bad, r.stderr)
+        assert p.read_text() == bad                                  # nothing written
+
+
+def test_init_keeps_the_users_own_rules(proj, scc):
+    """C2-10: a deny rule the user added is never removed, even when it reads like the kit's."""
+    p = proj / ".claude" / "settings.json"
+    s = json.loads(p.read_text())
+    s["permissions"]["deny"].append("Read(/results/**)")              # the user's own
+    p.write_text(json.dumps(s))
     scc(proj, "init", "--yes", "--extension", "no")
-    assert "Read(./results/**)" not in settings.read_text()
+    assert "Read(/results/**)" in json.loads(p.read_text())["permissions"]["deny"]
+    side = json.loads((proj / ".claude" / ".scc-kit.json").read_text())["rules"]
+    assert "Read(/results/**)" not in side["deny"] and "Bash(ssh *)" in side["deny"]
+
+
+def test_files_the_kit_removes_are_backed_up(proj, scc):
+    """C2-16: a note left in the skill folder, or an edited scc.md, is kept in .scc/old-kit/."""
+    notes = proj / ".claude" / "skills" / "scc-jobs" / "notes" / "mine.md"
+    notes.parent.mkdir(parents=True)
+    notes.write_text("my lab notes\n")
+    scc(proj, "init", "--yes", "--extension", "no")
+    assert not notes.exists()
+    assert (proj / ".scc" / "old-kit" / ".claude" / "skills" / "scc-jobs" / "notes" / "mine.md").read_text() == "my lab notes\n"
+
+
+def test_doctor_checks_what_guards_claude_code(proj, scc, env):
+    """C2-17, C2-19, S2-2: doctor says when the guard isn't registered as it should be, the hook
+    file was changed, hooks are switched off, or a restricted project's denials are missing."""
+    r = scc(proj, "doctor", check=False)
+    assert "permission rules and the guard hook are in place" in r.stdout, r.stdout
+    assert f"apply when Claude Code starts in {proj}" in r.stdout
+    p = proj / ".claude" / "settings.json"
+    s = json.loads(p.read_text())
+    s["hooks"]["PreToolUse"][0]["hooks"][0].pop("onFailure")
+    p.write_text(json.dumps(s))
+    (proj / ".claude" / "hooks" / "scc-guard.sh").write_text("exit 0\n")
+    (proj / ".claude" / "settings.local.json").write_text('{"disableAllHooks": true}')
+    out = scc(proj, "doctor", check=False).stdout
+    assert "without \"onFailure\": \"block\"" in out and "differs from this kit's copy" in out, out
+    assert "disableAllHooks is set" in out
+    # remote_dir moved to /restricted/ by hand (not through scc config set): the denial is missing
+    toml = proj / "scc.toml"
+    toml.write_text(toml.read_text().replace("/projectnb/lab/me/proj", "/restricted/projectnb/lab/me/proj"))
+    out = scc(proj, "doctor", check=False).stdout
+    assert "Claude Code may read Read(/results/**)" in out, out
+
+
+def test_sync_folders_are_recognised():
+    """S2-1: Confidential outputs fetched into Dropbox or OneDrive leave BU's storage."""
+    from scc_kit.init import sync_folder
+    assert sync_folder(Path("/mnt/c/Users/me/Dropbox/lab/proj")) == "Dropbox"
+    assert sync_folder(Path("/mnt/c/Users/me/OneDrive - Boston University/proj")) == "OneDrive - Boston University"
+    assert sync_folder(Path("/home/me/code/proj")) is None

@@ -2,7 +2,7 @@
 
 - Request GPUs only when the code uses them, in whole GPUs: `-l gpus=N` (spec: `gpus=N`), N ≤ `limits.max_gpus`. Arrays: `-tc` × GPUs per task ≤ `limits.max_gpus`.
 - At most `limits.shared_gpus` GPUs per user run at once in the shared queues (check with `scc config`). Base EXPECT and budgets on ⌊shared GPUs / GPUs per task⌋ tasks at a time; a higher `-tc` is fine, for idle buy-in GPUs. A job that needs more GPUs than the shared limit runs only on idle buy-in nodes: tell the user before writing one.
-- Ask for a minimum compute capability, `-l gpu_c=X.Y` (spec: `gpu_c="7.0"`), the lowest the code supports. Require a model (`-l gpu_type=A100`, without a memory suffix: A100, not A100-80G) only when nothing else will do; a spec can't set it yet, so that needs a hand-written script. `-l gpu_memory=40G` (spec: `gpu_memory="40G"`) only if needed.
+- Ask for a minimum compute capability, `-l gpu_c=X.Y` (spec: `gpu_c="7.0"`), the lowest the code supports. Require a model (`-l gpu_type=A100`, spec: `gpu_type="A100"`; without a memory suffix: A100, not A100-80G) only when nothing else will do. `-l gpu_memory=40G` (spec: `gpu_memory="40G"`) only if needed.
 - At most `limits.max_cores_per_gpu` cores per GPU.
 - Never set `CUDA_VISIBLE_DEVICES`: the scheduler sets it, and the code sees its GPUs as devices 0..N-1.
 - GPU jobs on shared nodes run at most 48 hours, and a GPU left idle for a long time (about 2 hours) gets the job stopped. Checkpoint long training (pools-and-checkpoints.md).

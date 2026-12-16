@@ -62,7 +62,7 @@ done
 # 2. A real package download, the way an env build gets its files.
 if module load python3 > "$work/module.log" 2>&1; then
   if python3 -m pip download --no-deps --no-cache-dir --disable-pip-version-check -q -d "$work/pkgs" six==1.16.0 > "$work/pip.log" 2>&1 && ls "$work/pkgs"/six-1.16.0* > /dev/null 2>&1; then
-    pass "pip downloaded $(basename "$(ls "$work/pkgs"/six-1.16.0* | head -1)") from PyPI"
+    pass "pip downloaded $(basename "$(find "$work/pkgs" -maxdepth 1 -name 'six-1.16.0*' -print -quit)") from PyPI"
   else
     tee -a "$out" < "$work/pip.log"
     fail "pip could not download a package from PyPI (log above)"

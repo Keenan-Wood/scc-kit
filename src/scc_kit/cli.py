@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from . import __version__, config
+from ._common import in_wsl
 
 PKG = Path(__file__).resolve().parent
 ENGINE = PKG / "data" / "engine"
@@ -104,7 +105,7 @@ def open_project(need_remote: bool = False, need_project: bool = False, quiet: b
         raise SystemExit(err("no SCC project here (no scc.toml or [tool.scc] in pyproject.toml, in this "
                              "folder or above). Set one up with: scc init", 2))
     cfg = config.load(root)
-    if config.is_legacy(root) and not cfg.project_path.is_file():
+    if config.is_legacy(root) and not (cfg.project_path and cfg.project_path.is_file()):
         raise SystemExit(err(f"{root} uses the old kit layout (tools/scc.conf). Migrate it with: scc init", 2))
     if cfg.errors:
         print("✗ settings problems (fix them with `scc config set`, or `scc config edit`):", file=sys.stderr)
@@ -113,7 +114,7 @@ def open_project(need_remote: bool = False, need_project: bool = False, quiet: b
         raise SystemExit(2)
     over = config.project_overrides(cfg)
     if over and (need_remote or need_project):
-        print(f"! this project's settings ({cfg.project_path.name}) set "
+        print(f"! this project's settings ({cfg.project_path.name if cfg.project_path else 'project'}) set "
               + ", ".join(f"{k} = {config.toml_value(cfg[k])}" for k in over)
               + ": these are normally yours (scc config --user). Check them if you didn't set them "
               "yourself, e.g. in a cloned repository", file=sys.stderr)
@@ -130,6 +131,13 @@ def open_project(need_remote: bool = False, need_project: bool = False, quiet: b
         problem = host_problem(host)
         if problem:
             raise SystemExit(err(problem, 2))
+    if (need_remote or need_project) and str(cfg["remote_dir"]).startswith("/restricted/"):
+        from .init import sync_folder
+        synced = sync_folder(root)
+        if synced:                                       # review S2-1
+            print(f"! this /restricted/ project is in {synced}, a cloud-synced folder: fetched results and "
+                  "logs carry the input's classification and would be copied to that service (README, Data "
+                  "on the SCC)", file=sys.stderr)
     if need_remote or need_project:
         from .init import restricted_problem
         problem = restricted_problem(cfg)
@@ -211,6 +219,17 @@ def cmd_keepalive(a: argparse.Namespace) -> int:
     return open_project(quiet=True).engine("scc-submit", "--keepalive")
 
 
+def windows_path(p) -> str | None:
+    """In WSL: the Windows form of a Linux path (wslpath -w), else None."""
+    if p is None or not in_wsl() or not shutil.which("wslpath"):
+        return None
+    try:
+        r = subprocess.run(["wslpath", "-w", str(p)], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (r.stdout.strip() or None) if r.returncode == 0 else None
+
+
 def cmd_config(a: argparse.Namespace) -> int:
     root = config.find_root()
     cfg = config.load(root)
@@ -218,8 +237,10 @@ def cmd_config(a: argparse.Namespace) -> int:
     if action == "path":
         proj = str(cfg.project_path) if cfg.project_path else None
         if a.json:
+            # the Windows paths too, so VS Code on Windows needn't guess the WSL distro (X2-13)
             print(json.dumps({"user": str(cfg.user_path), "project": proj, "root": str(root) if root else None,
-                              "project_table": cfg.project_prefix or None}))
+                              "project_table": cfg.project_prefix or None,
+                              "user_win": windows_path(cfg.user_path), "project_win": windows_path(proj)}))
         else:
             print(f"your defaults:  {cfg.user_path}{'' if cfg.user_path.is_file() else '  (not created yet)'}")
             print(f"this project:   {proj or '(no project here)'}"
@@ -246,7 +267,10 @@ def cmd_config(a: argparse.Namespace) -> int:
     if action == "set":
         if not a.user and root is None:
             return err("no project here: use --user for your defaults, or run scc init first", 2)
-        path, prefix = (cfg.user_path, "") if a.user else config.project_file(root, creating=True)
+        if a.user or root is None:
+            path, prefix = cfg.user_path, ""
+        else:
+            path, prefix = config.project_file(root, creating=True)
         if a.key == "host":
             from .init import host_problem, resolve_host
             a.value, why = resolve_host(a.value)
@@ -261,11 +285,21 @@ def cmd_config(a: argparse.Namespace) -> int:
         except config.ConfigError as e:
             return err(str(e), 2)
         print(f" {a.key} = {config.toml_value(value)}  ({path})")
+        if a.key in ("remote_dir", "fetch_dirs") and root is not None and (root / ".claude" / "settings.json").is_file():
+            # under /restricted/, Claude Code may not read the fetched folders: on or off now,
+            # not only at the next `scc init` (review S2-2)
+            from . import init
+            if not init.apply_settings(root, config.load(root)):
+                return err("Claude Code's settings (.claude/settings.json) couldn't be updated: run scc init", 1)
+            init.report.clear()
         return 0
     if action == "edit":
         if not a.user and root is None:
             return err("no project here: use --user for your defaults, or run scc init first", 2)
-        path, prefix = (cfg.user_path, "") if a.user else (cfg.project_path, cfg.project_prefix)
+        if a.user or cfg.project_path is None:
+            path, prefix = cfg.user_path, ""
+        else:
+            path, prefix = cfg.project_path, cfg.project_prefix
         if not path.is_file():
             from . import init
             init.create_config(path, prefix, "user" if a.user else "project", {})
@@ -355,19 +389,24 @@ def make_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def config_flags_first(argv: list[str]) -> list[str]:
+    """Before 3.12, argparse can't fit flags between the optional positionals
+    (`config set --user KEY VALUE`): put them first."""
+    if not argv or argv[0] != "config":
+        return list(argv)
+    flags = ("--user", "--json")
+    return ["config", *[x for x in argv[1:] if x in flags], *[x for x in argv[1:] if x not in flags]]
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     for s in (sys.stdout, sys.stderr):
         try:
-            s.reconfigure(errors="replace")
+            s.reconfigure(errors="replace")  # type: ignore[union-attr]
         except (AttributeError, ValueError):
             pass
     ap = make_parser()
-    if argv and argv[0] == "config":
-        # Before 3.12, argparse can't fit flags between the optional positionals
-        # (`config set --user KEY VALUE`): put them first.
-        flags = ("--user", "--json")
-        argv = ["config", *[x for x in argv[1:] if x in flags], *[x for x in argv[1:] if x not in flags]]
+    argv = config_flags_first(argv)
     passthrough = {"pool", "_jobs", "task"}
     if argv and argv[0] in passthrough:
         if argv[0] == "task":

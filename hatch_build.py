@@ -20,6 +20,14 @@ class CustomBuildHook(BuildHookInterface):
         spec.loader.exec_module(vsix)
         init = (root / "src" / "scc_kit" / "__init__.py").read_text(encoding="utf-8")
         ver = re.search(r'^__version__ = "([^"]+)"', init, re.M).group(1)
-        out = Path(tempfile.mkdtemp(prefix="scc-vsix-")) / "scc-jobs.vsix"
+        # a temporary folder that lives until the wheel is built (finalize removes it)
+        self._vsix_dir = tempfile.TemporaryDirectory(prefix="scc-vsix-")
+        out = Path(self._vsix_dir.name) / "scc-jobs.vsix"
         vsix.build(src, out, ver)
         build_data["force_include"][str(out)] = "scc_kit/data/scc-jobs.vsix"
+
+    def finalize(self, version, build_data, artifact_path):
+        d = getattr(self, "_vsix_dir", None)
+        if d is not None:
+            d.cleanup()
+            self._vsix_dir = None

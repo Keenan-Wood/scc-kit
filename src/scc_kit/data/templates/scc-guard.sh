@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SCC kit guard for Claude Code (scc-kit @@VERSION@@; `scc init` replaces this file).
 #
-# A PreToolUse hook on Bash commands, registered in .claude/settings.json with
+# A PreToolUse hook on Bash (and PowerShell) commands, registered in .claude/settings.json with
 # "onFailure": "block", so a guard that can't run blocks the command instead of allowing it.
 # For each command it answers:
 # - block (exit 2, with the reason for Claude): the command reaches the SCC, changes the job
@@ -13,9 +13,9 @@
 #   here-document, env, timeout, xargs, find -exec ...), options before the subcommand
 #   (scc config --user set), line continuations and comments.
 # - ask (Claude Code asks the user): it can't tell. An unclosed quote, a command name made at
-#   run time ($(which scc) submit), a command string for watch, flock, tmux, screen, script,
-#   cmd.exe or powershell that names one of those commands, or such a name left as an
-#   unquoted argument of a program the guard doesn't follow (a tripwire).
+#   run time ($(which scc) submit), a command string for tmux, screen or su that names one of
+#   those commands, or such a name left as an unquoted argument of a program the guard doesn't
+#   follow (a tripwire). For the PowerShell tool, whose syntax differs, the tripwire alone.
 # - allow (exit 0): the permission rules decide. Quoted text, and here-documents read by
 #   anything but a shell, are data: grep -E 'ssh|rsync' and git commit -m "fix ssh" pass.
 # It is a guard rail, not a sandbox: code Claude writes can still do anything when it runs
@@ -35,7 +35,7 @@ DATA+="wc tr diff cmp comm jq yq ls stat file which type whereis command man hel
 DATA+="[[ touch mkdir cp mv rm ln chmod tee basename dirname realpath readlink date sleep true "
 DATA+="false read cd pushd popd export unset local declare "
 # programs that run a command string they are given
-RUNNERS=" watch flock script tmux screen parallel cmd powershell pwsh su runuser "
+RUNNERS=" tmux screen su runuser "
 HARD_RE='(^|[^A-Za-z0-9_.-])(ssh|scp|sftp|sshfs|rsync|sshpass|autossh|mosh|qsub|qdel|qalter|qmod|qrsh|qlogin|qhold|qrls|scc-submit|scc-env|scc-task)([^A-Za-z0-9_-]|$)'
 HARD_RE+='|(^|[^A-Za-z0-9_.-])(scc|scc-kit|scc_kit)[[:space:]]+(-[^[:space:]]*[[:space:]]+)*'
 HARD_RE+='(submit|session|queue|fetch|cancel|watch|task|keepalive|cluster|init|extension)([^A-Za-z0-9_-]|$)'
@@ -73,6 +73,7 @@ check_module() { # python -m MODULE ARGS...
     scc_kit.jobs)
       for w in "$@"; do
         [[ $w == -* ]] && continue
+        if [[ $w == cancel && " $* " == *" --check "* ]]; then break; fi   # read-only (C2-18)
         [[ -n $w && $JOBS_WRITE == *" $w "* ]] && block "python -m scc_kit.jobs $w"
         break
       done;;
@@ -104,7 +105,7 @@ check_words() { # DEPTH WORD... : one simple command
     esac
     if [[ $t =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then (( i++ )); continue; fi    # VAR=value
     case $base in
-      sudo|doas|env|nohup|nice|time|exec|stdbuf|timeout|watch|caffeinate|unbuffer|then|do|else|elif|if|while|until|'!'|'{'|'}'|setsid|ionice|chrt|taskset|coproc)
+      sudo|doas|env|nohup|nice|time|exec|stdbuf|timeout|caffeinate|unbuffer|then|do|else|elif|if|while|until|'!'|'{'|'}'|setsid|ionice|chrt|taskset|coproc)
         (( i++ ))
         while (( i < n )); do
           t=${w[i]}
@@ -117,13 +118,53 @@ check_words() { # DEPTH WORD... : one simple command
           fi
           case $t in
             -*) takes_value "$base" "$t" && (( i++ )); (( i++ ));;
-            [0-9]*) [[ $base =~ ^(timeout|nice|chrt|taskset)$ ]] && (( i++ )) || break;;
+            [0-9]*) if [[ $base =~ ^(timeout|nice|chrt|taskset)$ ]]; then (( i++ )); else break; fi;;
             *) break;;
           esac
         done
         continue;;
       function)                                       # function NAME { ...; }
         (( i += 2 )); continue;;
+      watch)                                          # watch [-n S] CMD...: sh -c "CMD ..."
+        (( i++ ))
+        while (( i < n )) && [[ ${w[i]} == -* ]]; do
+          takes_value watch "${w[i]}" && (( i++ ))
+          (( i++ ))
+        done
+        parse "$(( depth + 1 ))" "${w[*]:i}"; return 0;;
+      flock)                                          # flock [opts] LOCK CMD... | LOCK -c 'CMD'
+        (( i++ ))
+        while (( i < n )) && [[ ${w[i]} == -* ]]; do
+          [[ ${w[i]} == -w || ${w[i]} == -E || ${w[i]} == --timeout || ${w[i]} == --conflict-exit-code ]] && (( i++ ))
+          (( i++ ))
+        done
+        (( i++ ))                                     # the lock file or descriptor
+        if [[ ${w[i]:-} == -c || ${w[i]:-} == --command ]]; then parse "$(( depth + 1 ))" "${w[i+1]:-}"; return 0; fi
+        continue;;
+      script)                                         # script -c 'CMD' [FILE]
+        local k
+        for (( k = i + 1; k < n; k++ )); do
+          case ${w[k]} in
+            -c|--command) parse "$(( depth + 1 ))" "${w[k+1]:-}"; return 0;;
+            -*c) [[ ${w[k]} =~ ^-[A-Za-z]*c$ ]] && { parse "$(( depth + 1 ))" "${w[k+1]:-}"; return 0; };;
+          esac
+        done
+        return 0;;
+      cmd|cmd.exe|CMD.EXE)                            # cmd.exe /c CMD...
+        local k
+        for (( k = i + 1; k < n; k++ )); do
+          if [[ ${w[k],,} == /c || ${w[k],,} == /k ]]; then parse "$(( depth + 1 ))" "${w[*]:k+1}"; return 0; fi
+        done
+        return 0;;
+      powershell|powershell.exe|pwsh|pwsh.exe)        # powershell -Command 'CMD' (the tripwire: its syntax isn't sh's)
+        local k
+        for (( k = i + 1; k < n; k++ )); do
+          case ${w[k],,} in
+            -c|-command|-commandwithargs) hard_text "${w[*]:k+1}" && ask "PowerShell is given a command that may reach the SCC"; return 0;;
+            -e|-ec|-encodedcommand) ask "PowerShell is given an encoded command"; return 0;;
+          esac
+        done
+        return 0;;
       command|builtin)
         [[ ${w[i+1]:-} == -v || ${w[i+1]:-} == -V ]] && return 0    # only looks the name up
         (( i++ )); continue;;
@@ -210,9 +251,20 @@ check_words() { # DEPTH WORD... : one simple command
           (( i++ ))
         done
         return 0;;
-      git|git.exe)
-        for t in "${w[@]:i+1}"; do
-          [[ $t == *sshCommand* || $t == *GIT_SSH* ]] && block "git with a custom ssh command" "sets a remote shell"
+      git|git.exe)                                    # a custom ssh command: -c core.sshCommand=..., git config
+        local k sub=""
+        for (( k = i + 1; k < n; k++ )); do
+          t=${w[k]}
+          if [[ $t == -c ]]; then
+            [[ ${w[k+1]:-} == *[sS][sS][hH][cC]ommand* ]] && block "git with a custom ssh command" "sets a remote shell"
+            (( k++ )); continue
+          fi
+          [[ $t == -c*[sS][sS][hH][cC]ommand* ]] && block "git with a custom ssh command" "sets a remote shell"
+          [[ $t == -* ]] && continue
+          [[ -z $sub ]] && sub=$t
+          if [[ $sub == config && $t == *[sS][sS][hH][cC]ommand* ]]; then
+            block "git config core.sshCommand" "sets a remote shell"
+          fi
         done
         return 0;;
       scc|scc-kit)
@@ -230,9 +282,11 @@ check_words() { # DEPTH WORD... : one simple command
 }
 
 # The helpers below work on the calling parse()'s words, wq (1 = the word was quoted), word,
-# have and wquote: bash's locals are visible to the functions a function calls.
-push() { # end the current word
-  if (( have )); then words+=("$word"); wq+=("$wquote"); fi
+# have, wquote and redir: bash's locals are visible to the functions a function calls.
+push() { # end the current word (a redirection's target is dropped: a file, not a command)
+  if (( have )); then
+    if (( redir )); then redir=0; else words+=("$word"); wq+=("$wquote"); fi
+  fi
   word=""; have=0; wquote=0
 }
 
@@ -241,7 +295,7 @@ simple() { # DEPTH: check words[] as one simple command, then start the next
     check_words "$1" "${words[@]}"
     tripwire
   fi
-  words=(); wq=()
+  words=(); wq=(); redir=0
 }
 
 tripwire() { # a hard name left as an unquoted argument of a program the guard doesn't follow
@@ -291,14 +345,16 @@ paren_end() { # S I: the index of the ')' that closes the '(' at I (or the end o
 
 parse() { # DEPTH LINE : split a shell command line into simple commands, honouring quotes,
   # comments, line continuations, arithmetic and here-documents
-  local depth=$1 s=$2 n=${#2} i c q="" word="" have=0 wquote=0 bt=0 j delim dash sh d dl rest pre body line
+  local depth=$1 s=$2 n=${#2} i c q="" word="" have=0 wquote=0 bt=0 redir=0 j delim dash sh d dl rest pre body line
+  local chunk="" cb=-1             # ${s:i:1} measures all of s each time: read from a 4 KB window
   local -a words=() wq=() subs=() docs=()
   if (( depth > 6 )); then ask "it nests commands too deeply to follow"; return 0; fi
   for (( i = 0; i < n; i++ )); do
-    c=${s:i:1}
+    if (( cb < 0 || i < cb || i >= cb + 4096 )); then cb=$i; chunk=${s:i:4096}; fi
+    c=${chunk:i-cb:1}
     if [[ -n $q ]]; then                                   # inside quotes
       if [[ $c == "$q" ]]; then q=""
-      elif [[ $q == '"' && $c == '\' ]]; then
+      elif [[ $q == '"' && $c == \\ ]]; then
         (( i++ ))
         [[ ${s:i:1} == $'\n' ]] || word+=${s:i:1}           # \<newline> joins lines (review C2-1)
       else
@@ -363,7 +419,7 @@ parse() { # DEPTH LINE : split a shell command line into simple commands, honour
     fi
     case $c in
       "'"|'"') q=$c; have=1; wquote=1;;
-      '\')
+      \\)
         (( i++ ))
         if [[ ${s:i:1} != $'\n' ]]; then word+=${s:i:1}; have=1; fi;;   # \<newline>: a continuation
       '#')
@@ -380,8 +436,16 @@ parse() { # DEPTH LINE : split a shell command line into simple commands, honour
           i=$(paren_end "$s" "$i"); continue
         fi
         simple "$depth";;
-      ';'|'&'|'|'|$'\n'|')'|'<'|'>')                       # ({ } group commands only as words)
+      ';'|'&'|'|'|$'\n'|')')                               # ({ } group commands only as words)
         push; simple "$depth";;
+      '<'|'>')
+        if [[ ${s:i+1:1} == '(' ]]; then push; simple "$depth"; continue; fi   # <(cmd), >(cmd): commands
+        # a redirection: a bare number just before it is its descriptor (2>), and the next word
+        # its target, a file rather than a command (review C2-4)
+        if (( have )) && [[ $word =~ ^[0-9]+$ ]]; then word=""; have=0; wquote=0; fi
+        push
+        while [[ ${s:i+1:1} == [\>\&\|] ]]; do (( i++ )); done          # >> >& >| <&
+        redir=1;;
       '`')
         push
         (( ${#words[@]} )) || [[ ${s:0:i} == *'`'* ]] || ask "its command name is made at run time"
@@ -415,7 +479,7 @@ sub_body() { # '$(cmd ...) rest' or '`cmd` rest' -> cmd ... (up to the matching 
   if [[ ${s:0:1} == '`' ]]; then
     for (( i = 1; i < n; i++ )); do
       c=${s:i:1}
-      [[ $c == '\' ]] && { out+=${s:i:2}; (( i++ )); continue; }
+      [[ $c == \\ ]] && { out+=${s:i:2}; (( i++ )); continue; }
       [[ $c == '`' ]] && { printf '%s' "$out"; return 0; }
       out+=$c
     done
@@ -441,7 +505,7 @@ json_command() { # the "command" string of the hook's JSON input, unescaped
   local input=$1 re='"command"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)"' s
   [[ $input =~ $re ]] || return 1
   s=${BASH_REMATCH[1]}
-  if [[ $s == *'\'* ]]; then                             # whole-string replacements: fast
+  if [[ $s == *\\* ]]; then                              # whole-string replacements: fast
     s=${s//\\\\/$'\001'}
     s=${s//\\n/$'\n'}; s=${s//\\t/$'\t'}; s=${s//\\r/$'\r'}
     s=${s//\\\"/\"}; s=${s//\\\//\/}; s=${s//\\b/ }; s=${s//\\f/ }
@@ -460,10 +524,12 @@ json_str() { # TEXT -> a JSON string body
 input=$(cat)
 tool_re='"tool_name"[[:space:]]*:[[:space:]]*"([^"]*)"'
 if [[ $input =~ $tool_re ]]; then tool=${BASH_REMATCH[1]}; else tool=""; fi
-[[ -z $tool || $tool == Bash ]] || exit 0                # other tools: not this guard's
-# Fail closed: a Bash call whose command can't be read is blocked, not waved through (C2-6)
+[[ -z $tool || $tool == Bash || $tool == PowerShell ]] || exit 0    # other tools: not this guard's
+# Fail closed: a command that can't be read is blocked, not waved through (C2-6)
 cmd=$(json_command "$input") || block "(unreadable)" "couldn't be read by the guard (unexpected hook input), so it was stopped to be safe"
-if (( ${#cmd} > MAX_PARSE )); then                       # too long to parse in time: tripwire only
+if [[ $tool == PowerShell ]]; then                       # not sh syntax: the tripwire over its text (C2-8)
+  hard_text "$cmd" && ask "this PowerShell command names a command that reaches the SCC"
+elif (( ${#cmd} > MAX_PARSE )); then                     # too long to parse in time: tripwire only
   hard_text "$cmd" && ask "it is too long to check in full and names a command that reaches the SCC"
 else
   parse 0 "$cmd"

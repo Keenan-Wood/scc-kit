@@ -27,7 +27,7 @@ This repo is the `scc-kit` package (the `scc` command) and the SCC Jobs VS Code 
 - `legacy/`: the old scc-vscode-kit layout, kept for reference only (git-ignored).
 
 ## Checks before calling a change done
-- `uv run --group dev python -m pytest -q` in WSL (as CI does; plain `PYTHONPATH=src` lacks tomlkit). Delete the `uv.lock` it creates. The tests that need bash, rsync or fcntl are skipped on Windows.
-- `uvx ruff check src tests`; shellcheck and actionlint as in `.github/workflows/test.yml`.
-- `node vscode/test/model.test.js`, and the VS Code integration test after extension changes (header of `vscode/test/integration.js`; `make-project.sh` takes the project and the user-data folder, since `scc.cliPath` is a user setting).
+- `uv run --group dev python -m pytest -q` in WSL (as CI does; plain `PYTHONPATH=src` lacks tomlkit), and `uv run --group dev mypy`. `uv.lock` is committed: keep it, and change it only with `uv lock`. The tests that need bash, rsync or fcntl are skipped on Windows.
+- `uvx ruff check src tests`; shellcheck (every level: give a reviewed exception its own `# shellcheck disable=... # reason`), actionlint and zizmor as in `.github/workflows/test.yml`.
+- `node vscode/test/model.test.js`; `tsc -p vscode/jsconfig.json` (install TypeScript and the types as the test workflow does); the VS Code integration test after extension changes (header of `vscode/test/integration.js`; `make-project.sh` takes the project and the user-data folder, since `scc.cliPath` is a user setting).
 - Keep files LF; the version lives only in `src/scc_kit/__init__.py`.

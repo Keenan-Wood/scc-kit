@@ -1,0 +1,7 @@
+# What `vsce package` would leave out (the kit's own builder, scc_kit/vsix.py, ships only the
+# runtime files anyway): the tests and their stub scc, type-check settings, editor folders.
+test/**
+jsconfig.json
+.vscode/**
+**/*.map
+**/node_modules/**

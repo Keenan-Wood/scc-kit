@@ -13,7 +13,7 @@
 Work that could run past h_rt, or needs more than `limits.max_hrt` in total:
 - saves its state atomically (write a temp file, then rename) every few minutes;
 - resumes from the saved state when restarted;
-- when the time left before `$SCC_DEADLINE` (epoch seconds) is shorter than the next step, saves and exits with the resume status: `raise SystemExit(3)` or `raise scc_kit.Stop()` (the `resume_exit` setting, 3 unless changed).
+- when the time left before `$SCC_DEADLINE` (epoch seconds; pools set it per unit, single and array jobs to h_rt less a margin) is shorter than the next step, saves and exits with the resume status: `raise SystemExit(3)` or `raise scc_kit.Stop()` (the `resume_exit` setting, 3 unless changed).
 
 It shows as "stopped · resubmit", and the user resubmits to continue. Split long work into independent pieces where possible: for example one MCMC chain per task, merged by whichever task finds all of them done, under a `mkdir` lock.
 

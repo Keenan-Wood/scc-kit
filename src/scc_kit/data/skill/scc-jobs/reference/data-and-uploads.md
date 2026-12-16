@@ -3,7 +3,7 @@
 ## Data (BU rules)
 - Only Public and Internal data may go to `/projectnb` or `/project`. Confidential data only under `/restricted/`, through `scc4.bu.edu`. Restricted Use data (e.g. HIPAA, identifiable health information) never goes to the SCC.
 - Before a job reads data whose classification you don't know (patient, human-subjects, licensed or third-party data), ask the user rather than uploading it; keep such data out of the upload with `.sccignore`.
-- In a project whose `remote_dir` is under `/restricted/`, results and logs may hold Confidential data: don't read them (Claude Code is denied `results/` and `logs/` there, and this applies to shell commands too). Ask the user for the numbers you need.
+- In a project whose `remote_dir` is under `/restricted/`, results and logs may hold Confidential data: don't read them, by any means: file tools and simple shell reads (`cat`, `head`) of the fetched folders are denied there, and running scripts or searches that read them is just as off limits. Ask the user for the numbers you need.
 - Never put credentials, tokens or keys in jobs, arguments or uploaded files. The kit refuses to upload common credential files (`.env`, keys, cloud and tool credentials, shell histories), whatever their case.
 
 ## Uploads (keep `remote_dir` small)

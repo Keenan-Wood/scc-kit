@@ -144,8 +144,14 @@ def main(argv):
     # between marker lines: a login profile that prints anything (echo, module banners) can't
     # be mistaken for the snapshot
     print(MARK)
+    try:
+        import pwd
+        shell = pwd.getpwuid(os.getuid()).pw_shell
+    except (ImportError, KeyError, OSError):
+        shell = os.environ.get("SHELL", "")
     print(json.dumps({"at": time.time(), "rules": rules, "gpus": gpus,
-                      "shared_gpu_queues": shared_gpu_queues(rules), "errors": errors}))
+                      "shared_gpu_queues": shared_gpu_queues(rules), "errors": errors,
+                      "shell": shell}))
     print(MARK_END)
     return 0
 

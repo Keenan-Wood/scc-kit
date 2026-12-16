@@ -111,6 +111,10 @@ function statusBar(m) {
   /** @type {[string, string, 'error'|'warning'|null, string]} icon, words, tone, spoken */
   let out;
   switch (m.kind) {
+    case 'unreadable':
+      out = ['$(warning)', 'job record unreadable', 'warning',
+        'the job record .scc/jobs.json can\'t be read; scc status says why'];
+      break;
     case 'error': {
       const failed = sum(s, v => v.failed);
       // an error state in the queue (Eqw) needs the user too: say it alongside failures (L6)
@@ -147,10 +151,13 @@ function statusBar(m) {
       break;
     }
     case 'fetching':
-      out = m.watcher
-        ? [ICON.fetching, `${name} done · fetching`, null, `${name} finished, fetching results`]
-        : [ICON.fetching, `${name} done · not fetched`, 'warning',
-          `${name} finished; its results aren't fetched because the watcher isn't running`];
+      out = m.watcher && m.fetchFailing
+        ? [ICON.fetching, `${name} done · not fetched · retrying`, 'warning',
+          `${name} finished; fetching its results failed and the watcher retries`]
+        : m.watcher
+          ? [ICON.fetching, `${name} done · fetching`, null, `${name} finished, fetching results`]
+          : [ICON.fetching, `${name} done · not fetched`, 'warning',
+            `${name} finished; its results aren't fetched because the watcher isn't running`];
       break;
     case 'done': {
       if (s.every(v => v.phase === 'cancelled')) {
@@ -204,6 +211,10 @@ function tooltip(m, project) {
   const checked = m.lastChecked ? `checked ${rel(m.lastChecked, now)}` : 'not checked yet';
   const parts = [`**SCC · ${esc(project)}** · ${checked}`];
 
+  if (m.unreadable) {
+    parts.push(`$(warning) **The job record \`.scc/jobs.json\` can't be read** (${esc(m.unreadable)}). `
+      + 'Shown: the last state read. `scc status` says what to do.');
+  }
   if (m.empty) parts.push('No tracked jobs yet. Make one with *SCC: New Job*, then submit it with *SCC: Submit Job Script* (Ctrl+Alt+S).');
   else if (!m.active.length && !m.recent.length) parts.push('No active or recent jobs.');
 
@@ -217,8 +228,8 @@ function tooltip(m, project) {
   }
 
   const status = [];
-  if (m.sessionClosed && m.active.length) {
-    status.push(`$(lock) **SCC session closed**, polling paused · [Open session](command:${CMD.session})`);
+  if (m.sessionClosed && (m.active.length || m.pending.length)) {
+    status.push(`$(lock) **SCC session closed**, polling and fetching paused · [Open session](command:${CMD.session})`);
   }
   if (m.watcher) {
     const why = m.pollReason ? ` · ${POLL_REASON[m.pollReason]}` : '';
@@ -264,12 +275,13 @@ function pickEntries(m) {
 
   /** @type {PickEntry[]} */
   const out = [];
-  if (m.sessionClosed && m.active.length) out.push(session);
+  const waiting = m.sessionClosed && (m.active.length || m.pending.length);
+  if (waiting) out.push(session);
   if (m.active.length) out.push({ separator: 'Active' }, ...m.active.map(jobEntry));
   if (m.recent.length) out.push({ separator: 'Recent' }, ...m.recent.map(jobEntry));
   out.push({ separator: 'Actions' });
   if (m.needsWatcher && !m.watcher) out.push(watch);
-  if (!(m.sessionClosed && m.active.length)) out.push(session);
+  if (!waiting) out.push(session);
   out.push(
     { label: '$(add) New job…', description: 'the job wizard (scc new)', command: CMD.newJob },
     { label: '$(refresh) Refresh queue', description: 'contacts the SCC', command: CMD.refresh },
@@ -315,9 +327,14 @@ function notices(m) {
       actions: ['Open log', 'Dashboard'],
       text: `SCC job ${j.name} finished${res} · results fetched${j.acct_error ? ' (no accounting record yet)' : ''}${resume}${advice}` });
   }
-  if (m.sessionClosed && m.active.length) {
+  if (m.sessionClosed && (m.active.length || m.pending.length)) {
     out.push({ key: `session:${m.sessionClosed}`, severity: 'warning', actions: ['Open session'],
-      text: 'The SCC session is closed, so job polling and fetching are paused.' });
+      text: m.active.length ? 'The SCC session is closed, so job polling and fetching are paused.'
+        : 'The SCC session is closed: finished jobs are fetched once you open it.' });
+  }
+  if (m.unreadable) {
+    out.push({ key: `unreadable:${m.unreadable}`, severity: 'warning', actions: ['Open record'],
+      text: `SCC: the job record .scc/jobs.json can't be read (${m.unreadable}). scc status says what to do.` });
   }
   return out;
 }

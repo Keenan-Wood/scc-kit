@@ -39,7 +39,7 @@ fi
 # 2. The NVIDIA driver works on this node (it may list all of the node's GPUs, not just ours).
 if command -v nvidia-smi > /dev/null; then
   if nvidia-smi --query-gpu=index,name,memory.total,driver_version --format=csv 2>&1 | tee -a "$out" \
-     && (( ${PIPESTATUS[0]} == 0 )); then
+     && (( PIPESTATUS[0] == 0 )); then
     pass "nvidia-smi runs (the job uses the GPU index(es) in CUDA_VISIBLE_DEVICES)"
   else
     fail "nvidia-smi failed"

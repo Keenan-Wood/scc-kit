@@ -10,7 +10,6 @@ const model = require('./model');
 const ui = require('./ui');
 const cli = require('./cli');
 
-const CHECK_MAX_AGE = 600;      // s: an older check result is not offered
 const POLL_MS = 30_000;         // re-render relative times; re-check files in case events were missed
 const CONFIG_MS = 600_000;      // re-read the settings (polling rates) at least this often
 const DEBOUNCE_MS = 250;
@@ -48,15 +47,26 @@ const TASKS = {
   new: { label: 'new job', args: () => ['new'], keep: true, focus: true, detail: 'the job wizard (scc new)' },
 };
 
+/** @param {vscode.Task|undefined} t @returns {t is vscode.Task} */
+const isTask = t => t !== undefined;
+
+/** A task by name: only the table's own entries, never Object.prototype's ("toString"; X2-18).
+ * @param {unknown} name */
+function taskSpec(name) {
+  return typeof name === 'string' && Object.prototype.hasOwnProperty.call(TASKS, name) ? TASKS[name] : undefined;
+}
+
 /** @param {vscode.ExtensionContext} context */
 async function activate(context) {
   // Remote-SSH, Dev Containers, Codespaces: the folder isn't on this machine or in WSL, where
   // the scc command runs; stay quiet there (review X-M4). WSL windows are supported.
   const remote = vscode.env.remoteName && vscode.env.remoteName !== 'wsl' ? vscode.env.remoteName : '';
-  const folders = remote ? [] : vscode.workspace.workspaceFolders || [];
+  const folders = () => (remote ? [] : vscode.workspace.workspaceFolders || []);
   /** @type {vscode.WorkspaceFolder|undefined} */
-  let folder = await kitFolder(folders);
-  const home = folder || folders[0];
+  let folder = await kitFolder(folders());
+  // where tasks run without a project: the kit's folder, else the first one; it follows
+  // folders added or removed later (review X2-7)
+  let home = folder || folders()[0];
   /** @type {ReturnType<typeof startProject>|undefined} */
   let project;
   const log = vscode.window.createOutputChannel('SCC Jobs', { log: true });
@@ -65,9 +75,9 @@ async function activate(context) {
   const logRun = (what, r) => { if (r.code !== 0) log.warn(`${what}: exit ${r.code}: ${(r.stderr || r.stdout).trim()}`); };
 
   // ---------------------------------------------------------------- tasks
-  /** @param {string} name @param {any} [d] */
-  function makeTask(name, d = {}, f = home) {
-    const spec = TASKS[name];
+  /** @param {string} name @param {any} [d] @param {vscode.WorkspaceFolder} [f] */
+  function makeTask(name, d = {}, f = folder || home) {
+    const spec = taskSpec(name);
     if (!spec || !f) return undefined;
     // a tasks.json entry without its file or job ID would run with an 'undefined' argument (L10)
     if ((name === 'submit' || name === 'submit-check') && !d.file) return undefined;
@@ -98,11 +108,17 @@ async function activate(context) {
   }
 
   const provider = vscode.tasks.registerTaskProvider('scc', {
-    provideTasks: () => (!home ? [] : !folder ? [makeTask('init')].filter(Boolean)
-      : Object.keys(TASKS).filter(n => !['submit', 'cancel'].includes(n))
-        .map(n => makeTask(n, n === 'submit-check' ? { file: '${relativeFile}' } : {})).filter(Boolean)),
-    resolveTask: t => (TASKS[t.definition.task] ? makeTask(t.definition.task, t.definition,
-      typeof t.scope === 'object' ? t.scope : home) : undefined),
+    provideTasks: async () => {
+      if (folder) {
+        const f = folder;
+        return Object.keys(TASKS).filter(n => !['submit', 'cancel'].includes(n))
+          .map(n => makeTask(n, n === 'submit-check' ? { file: '${relativeFile}' } : {}, f)).filter(isTask);
+      }
+      // "set up project" only where it can apply: a Python project (review X2-16)
+      return home && await readText(home, 'pyproject.toml') != null ? [makeTask('init', {}, home)].filter(isTask) : [];
+    },
+    resolveTask: t => (taskSpec(t.definition.task) ? makeTask(t.definition.task, t.definition,
+      typeof t.scope === 'object' ? t.scope : folder || home) : undefined),
   });
 
   // ---------------------------------------------------------------- submitting
@@ -123,29 +139,46 @@ async function activate(context) {
       return void vscode.window.showWarningMessage(
         `SCC: ${rel} is not a job script or spec of this project: jobs/NAME.sh, or jobs/NAME.py (a spec, which the kit runs).`);
     }
+    checkBefore = await mtimeOf(folder, '.scc/submit-check.json');
     await runTask('submit-check', { file: rel });
   }
 
-  /** The check passed: show its key points; on Submit, run the submit task for that script. */
-  async function offerSubmit() {
+  /** submit-check.json's timestamp before the check ran: the check must leave a new one. */
+  let checkBefore = -1;
+
+  /** The check of SCRIPT passed: show its key points; on Submit, run the submit task for it.
+   * The result must be the one this check wrote (a newer file, judged by file times rather
+   * than by comparing WSL's clock with Windows'), and for the same script (review L2, L3).
+   * @param {string} script */
+  async function offerSubmit(script) {
     const f = folder;
     if (!f) return;
     const text = await readText(f, '.scc/submit-check.json');
     /** @type {{script: string, at: number, points: string[], warnings: string[]}|null} */
     let check = null;
     try { check = text ? JSON.parse(text) : null; } catch { /* treated as missing */ }
-    if (!check || Date.now() / 1000 - check.at > CHECK_MAX_AGE) {
+    const fresh = (await mtimeOf(f, '.scc/submit-check.json')) !== checkBefore;
+    const same = (/** @type {string} */ a) => a.replace(/\\/g, '/');
+    // a task from Run Task carries ${relativeFile} unresolved: any script it checked will do
+    const matches = check && (script.includes('${') || same(String(check.script)) === same(script));
+    if (!check || !fresh || !matches) {
+      log.warn(`submit-check of ${script}: no matching result (${!check ? 'none' : !fresh ? 'not new' : `it is for ${check.script}`})`);
       void vscode.window.showWarningMessage('SCC: the check left no result to confirm. Run SCC: Submit Job Script again.');
       return;
     }
+    checkBefore = await mtimeOf(f, '.scc/submit-check.json');      // a result is offered once
     const ok = testAnswer ?? await confirmSubmit(check);
     testAnswer = undefined;
     if (ok) await runTask('submit', { file: check.script });
   }
 
+  /** @type {vscode.QuickPick<any>|undefined} the open submit picker (test/integration.js inspects it) */
+  let submitPicker;
+
   /** @param {{script: string, to?: string, points: string[], warnings: string[]}} check */
   function confirmSubmit(check) {
     const qp = vscode.window.createQuickPick();
+    submitPicker = qp;
     qp.title = `Submit ${check.script} to the SCC${check.to ? ` (${check.to})` : ''}?`;
     qp.placeholder = check.warnings.length
       ? `Checks passed with ${check.warnings.length} warning(s), listed below`
@@ -174,7 +207,7 @@ async function activate(context) {
         const pick = qp.selectedItems[0];
         if (pick === yes || pick === no) { resolve(pick === yes); qp.hide(); }
       });
-      qp.onDidHide(() => { resolve(false); qp.dispose(); });
+      qp.onDidHide(() => { resolve(false); qp.dispose(); submitPicker = undefined; });
       qp.show();
     });
   }
@@ -183,11 +216,9 @@ async function activate(context) {
   async function afterTask(e) {
     const def = e.execution.task.definition;
     if (def.type !== 'scc') return;
-    if (def.task === 'submit-check' && e.exitCode === 0) void offerSubmit();
-    if (def.task === 'init' && e.exitCode === 0 && !project) {         // a project now: start the status bar
-      folder = await kitFolder(folders);
-      if (folder) project = startProject(folder);
-    }
+    if (e.exitCode) log.warn(`task ${def.task}${def.file ? ` ${def.file}` : ''}: exit ${e.exitCode}`);   // X2-12
+    if (def.task === 'submit-check' && e.exitCode === 0) void offerSubmit(String(def.file || ''));
+    if (def.task === 'init' && e.exitCode === 0 && !project) void foldersChanged();   // a project now
   }
 
   // ---------------------------------------------------------------- cancelling
@@ -200,12 +231,22 @@ async function activate(context) {
 
   // ---------------------------------------------------------------- settings
   async function openSettings() {
+    try { await openSettingsFile(); } catch (e) {        // review X2-13
+      log.error(`open settings: ${e instanceof Error ? e.message : e}`);
+      const c = await vscode.window.showWarningMessage(`SCC: couldn't open the settings file (${e instanceof Error ? e.message : e}).`,
+        'Show Settings', 'Show Log');
+      if (c === 'Show Settings') void runTask('config');
+      else if (c) log.show();
+    }
+  }
+
+  async function openSettingsFile() {
     const f = folder || home;
     if (!f) return needProject();
     const r = await cli.run(['config', 'path', '--json'], f);
     logRun('scc config path', r);
     if (r.code !== 0) return cliMissing(r);
-    /** @type {{user: string, project: string|null, project_table: string|null}|null} */
+    /** @type {{user: string, project: string|null, project_table: string|null, user_win?: string|null, project_win?: string|null}|null} */
     const paths = model.lastJson(r.stdout);
     if (!paths || typeof paths.user !== 'string') {
       return void vscode.window.showWarningMessage('SCC: couldn\'t read the settings paths from `scc config path --json` '
@@ -220,7 +261,9 @@ async function activate(context) {
     if (!pick) return;
     if (pick.which === 'show') return void runTask('config');
     const linux = pick.which === 'user' ? paths.user : /** @type {string} */ (paths.project);
-    const uri = await localUri(linux, f);
+    // the CLI gives the Windows path too (wslpath -w), so the distro needn't be guessed (X2-13)
+    const win = pick.which === 'user' ? paths.user_win : paths.project_win;
+    const uri = win && process.platform === 'win32' && !cli.isRemoteWsl(f) ? vscode.Uri.file(win) : await localUri(linux, f);
     if (pick.which === 'user') {
       try { await vscode.workspace.fs.stat(uri); } catch {
         await vscode.workspace.fs.writeFile(uri, Buffer.from('# SCC kit: your defaults (run `scc init` in a project to fill them in)\n'));
@@ -254,20 +297,28 @@ async function activate(context) {
   async function cliMissing(r) {
     const last = r ? (r.stderr || r.stdout).trim().split('\n').slice(-1)[0] : '';
     const where = process.platform === 'win32' ? ' in WSL' : '';
-    const msg = !r || r.code === 127 ? `SCC: the scc command isn't installed (or isn't on PATH)${where}`
-      : r.code === -1 ? `SCC: couldn't run the scc command: ${last}`
-        : `SCC: the scc command failed: ${last}`;
-    if (context.globalState.get('hide.cliMissing')) return void log.warn(msg);
-    const choice = await vscode.window.showWarningMessage(msg, 'Install…', 'Settings', "Don't Show Again");
-    if (choice === "Don't Show Again") void context.globalState.update('hide.cliMissing', true);
-    if (choice === 'Install…') installCli();
+    const reason = !r || r.code === 127 ? 'missing' : r.code === -1 ? (/no answer within/.test(last) ? 'timeout' : 'start') : 'failed';
+    const msg = reason === 'missing' ? `SCC: the scc command isn't installed (or isn't on PATH)${where}`
+      : reason === 'timeout' ? `SCC: the scc command didn't answer: ${last}`
+        : reason === 'start' ? `SCC: couldn't run the scc command: ${last}`
+          : `SCC: the scc command failed: ${last}`;
+    log.warn(msg);
+    // one "Don't Show Again" per reason: hiding "not installed" mustn't hide a later failure (X2-19)
+    if (context.globalState.get(`hide.cliMissing.${reason}`)) return undefined;
+    const actions = reason === 'missing' ? ['Install…', 'Settings'] : reason === 'timeout' ? ['Retry'] : ['Settings'];
+    const choice = await vscode.window.showWarningMessage(msg, ...actions, 'Show Log', "Don't Show Again");
+    if (choice === "Don't Show Again") void context.globalState.update(`hide.cliMissing.${reason}`, true);
+    else if (choice === 'Install…') installCli();
+    else if (choice === 'Retry') void checkCli();
+    else if (choice === 'Show Log') log.show();
     else if (choice === 'Settings') void vscode.commands.executeCommand('workbench.action.openSettings', 'scc.cliPath');
     return undefined;
   }
 
   function installCli() {
+    const mine = String(context.extension.packageJSON.version);
     const source = String(vscode.workspace.getConfiguration('scc').get('installSource', '')
-      || `${REPO}@v${context.extension.packageJSON.version}`);
+      || (mine.endsWith('-dev') ? REPO : `${REPO}@v${mine}`));       // a source checkout: no release tag
     if (!/^(git\+(https|ssh|file):\/\/|https:\/\/)[A-Za-z0-9._~:/@%+=-]+$|^[A-Za-z0-9._-]+(==[A-Za-z0-9.]+)?$/.test(source)) {
       return void vscode.window.showErrorMessage(`SCC: scc.installSource '${source}' isn't a git+https:// URL or a package name.`);
     }
@@ -285,15 +336,18 @@ async function activate(context) {
     logRun('scc --version', r);
     if (r.code !== 0) return void cliMissing(r);
     const ver = (r.stdout.match(/scc-kit (\S+)/) || [])[1];
-    const mine = context.extension.packageJSON.version;
-    if (ver && model.newerVersion(ver, mine)) {          // never offer a downgrade
-      const choice = await vscode.window.showInformationMessage(
-        `SCC: the scc command is ${ver} but this extension is ${mine}.`, 'Update extension');
-      if (choice) {
-        const res = await cli.run(['extension', 'install'], home, 120_000);
-        void vscode.window.showInformationMessage(res.code === 0 ? 'SCC: extension updated; reload the window.' : `SCC: ${res.stderr || res.stdout}`);
-      }
-    }
+    const mine = String(context.extension.packageJSON.version);
+    if (mine.endsWith('-dev') || !ver || !model.newerVersion(ver, mine)) return;   // never a downgrade
+    if (context.globalState.get(`hide.update.${ver}`)) return;
+    const choice = await vscode.window.showInformationMessage(
+      `SCC: the scc command is ${ver} but this extension is ${mine}.`, 'Update extension', "Not for This Version");
+    if (choice === 'Not for This Version') return void context.globalState.update(`hide.update.${ver}`, true);
+    if (!choice || !home) return;
+    const f = home;
+    const res = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
+      title: 'SCC: installing the extension from the scc command…' }, () => cli.run(['extension', 'install'], f, 120_000));
+    logRun('scc extension install', res);
+    void vscode.window.showInformationMessage(res.code === 0 ? 'SCC: extension updated; reload the window.' : `SCC: ${res.stderr || res.stdout}`);
   }
 
   function needProject() {
@@ -329,20 +383,32 @@ async function activate(context) {
       const def = e.execution.task.definition;
       const scope = e.execution.task.scope;
       const f = typeof scope === 'object' ? scope : folder || home;
-      if (def.type === 'scc' && TASKS[def.task] && TASKS[def.task].keepalive && f && cli.needsKeepalive(f)) {
-        cli.spawnDetached(['keepalive'], f);
+      const spec = def.type === 'scc' ? taskSpec(def.task) : undefined;
+      if (spec && spec.keepalive && f && cli.needsKeepalive(f)) {
+        cli.spawnDetached(['keepalive'], f, m => log.warn(m));
       }
     }),
   );
 
   if (folder) project = startProject(folder);
   if (folder) void checkCli();          // a plain Python project: no wsl.exe, no prompts
-  // a project folder added to the workspace later starts the status bar (L1)
-  context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(async () => {
-    if (project || remote) return;
-    folder = await kitFolder(vscode.workspace.workspaceFolders || []);
-    if (folder) { project = startProject(folder); void checkCli(); }
-  }));
+  // A project folder added later starts the status bar; removing it stops it. One change at a
+  // time: two events close together would otherwise start two status bars (review X2-7).
+  /** @type {Promise<void>} */ let changing = Promise.resolve();
+  function foldersChanged() {
+    changing = changing.then(async () => {
+      if (remote) return;
+      const now = await kitFolder(folders());
+      home = now || folders()[0];
+      if (now && folder && now.uri.toString() === folder.uri.toString() && project) return;
+      if (project) { project.dispose(); project = undefined; }
+      folder = now;
+      void vscode.commands.executeCommand('setContext', 'scc.active', Boolean(folder));
+      if (folder) { project = startProject(folder); void checkCli(); }
+    }).catch(e => log.error(`workspace folders: ${e}`));
+    return changing;
+  }
+  context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => void foldersChanged()));
   if (folder && !(await isNewStyle(folder)) && !context.workspaceState.get('hide.migrate')) {
     void vscode.window.showInformationMessage(
       'SCC: this project uses the old kit layout (tools/scc.conf). Migrate it with scc init.', 'Set Up Project',
@@ -381,10 +447,20 @@ async function activate(context) {
     }
 
     /** @type {Promise<void>|null} */ let loading = null;
+    let dirty = false;
     function reload() {                 // one at a time: ticks, file events and config reads overlap (L5)
-      if (!loading) loading = load().finally(() => { loading = null; });
+      if (loading) { dirty = true; return loading; }    // a change during a load: load once more (X2-6)
+      loading = load().finally(() => {
+        loading = null;
+        if (dirty) { dirty = false; void reload(); }
+      });
       return loading;
     }
+    /** @type {string|null} why the record can't be read (the last good one stays shown; X2-5) */
+    let unreadable = null;
+    let hbMtime = -1;
+    /** @type {number|null} when (this machine's clock, s) the heartbeat was seen to advance */
+    let hbSeenAt = null;
 
     async function load() {
       // the polling rates matter only while jobs need watching: don't wake WSL all day (X-M3)
@@ -393,21 +469,38 @@ async function activate(context) {
         const st = await vscode.workspace.fs.stat(file('.scc/jobs.json'));
         if (st.mtime !== recMtime) {
           const text = await readText(f, '.scc/jobs.json');
-          if (text != null) { rec = JSON.parse(text); recMtime = st.mtime; }
+          if (text != null) {
+            try {
+              rec = JSON.parse(text);
+              unreadable = null;
+            } catch (e) {               // kept aside by jobs.py until fixed: say so (X2-5)
+              const why = e instanceof Error ? e.message : String(e);
+              if (unreadable !== why) log.warn(`.scc/jobs.json can't be read: ${why}`);
+              unreadable = why;
+            }
+            recMtime = st.mtime;
+          }
         }
       } catch (e) {
-        // deleted (or never there): nothing to show; a partly written file keeps the last state
+        // deleted (or never there): nothing to show
         if (recMtime === -1 || (e instanceof vscode.FileSystemError && e.code === 'FileNotFound')) {
-          rec = null; recMtime = -1;
+          rec = null; recMtime = -1; unreadable = null;
         }
       }
-      const hb = await readText(f, '.scc/watch.heartbeat');
-      heartbeat = hb == null ? null : model.parseHeartbeat(hb);
+      // The heartbeat holds WSL's clock; this window runs on Windows' clock. Once the file is
+      // seen to change, "fresh" is judged by when that happened here: one clock (review L3).
+      const mt = await mtimeOf(f, '.scc/watch.heartbeat');
+      if (mt === -1) { heartbeat = null; hbSeenAt = null; } else {
+        if (hbMtime !== -1 && mt !== hbMtime) hbSeenAt = Date.now() / 1000;
+        hbMtime = mt;
+        const hb = await readText(f, '.scc/watch.heartbeat');
+        heartbeat = hbSeenAt ?? (hb == null ? null : model.parseHeartbeat(hb));
+      }
       render();
     }
 
     function render() {
-      current = model.summarize(rec, { now: Date.now() / 1000, heartbeat, seen, polling });
+      current = model.summarize(rec, { now: Date.now() / 1000, heartbeat, seen, polling, unreadable });
       const s = ui.statusBar(current);
       item.text = s.text;
       item.backgroundColor = s.tone ? new vscode.ThemeColor(`statusBarItem.${s.tone}Background`) : undefined;
@@ -425,13 +518,13 @@ async function activate(context) {
       const enabled = vscode.workspace.getConfiguration('scc').get('autoStartWatcher', true);
       if (!model.shouldStartWatcher(current, lastStart, enabled)) return;
       lastStart = current.now;
-      if (cli.needsKeepalive(f)) cli.spawnDetached(['keepalive'], f);
-      cli.spawnDetached(['watch', '--start'], f);
+      if (cli.needsKeepalive(f)) cli.spawnDetached(['keepalive'], f, m => log.warn(m));
+      cli.spawnDetached(['watch', '--start'], f, m => log.warn(m));
     }
 
     function notify() {
-      if (!rec) return;
-      const level = vscode.workspace.getConfiguration('scc').get('notifications', 'all');
+      if (!rec && !unreadable) return;
+      const level = String(vscode.workspace.getConfiguration('scc').get('notifications', 'all'));
       const fresh = ui.notices(current).filter(n => !notified.has(n.key));
       const firstRun = !store.get('seeded');
       for (const n of fresh) {
@@ -444,11 +537,13 @@ async function activate(context) {
           if (choice === 'Open log' && n.job) void openJob(n.job);
           else if (choice === 'Dashboard') void runTask('dashboard');
           else if (choice === 'Open session') void runTask('session');
+          else if (choice === 'Open record') void vscode.window.showTextDocument(file('.scc/jobs.json'));
         });
       }
       if (fresh.length || firstRun) {
-        const ids = Object.keys(rec.jobs || {});
-        const keep = [...notified].filter(k => k.startsWith('session:') || ids.includes(k.split(':')[1]));
+        const ids = Object.keys((rec && rec.jobs) || {});
+        const keep = [...notified].filter(k => k.startsWith('session:') || k.startsWith('unreadable:')
+          || ids.includes(k.split(':')[1]));
         void store.update('notified', keep.slice(-500));
         void store.update('seeded', true);
       }
@@ -578,16 +673,18 @@ async function activate(context) {
     const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(f, '.scc/{jobs.json,watch.heartbeat}'));
     const confWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(f, '{scc.toml,pyproject.toml}'));
     const interval = setInterval(() => void reload(), POLL_MS);
-    context.subscriptions.push(
+    const own = vscode.Disposable.from(
       item, watcher, confWatcher,
       watcher.onDidChange(soon), watcher.onDidCreate(soon), watcher.onDidDelete(soon),
       confWatcher.onDidChange(() => void readConfig().then(render)),
       vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('scc')) render(); }),
       { dispose: () => { clearInterval(interval); clearTimeout(timer); } },
     );
+    context.subscriptions.push(own);
     void readConfig().then(reload);
     void reload();
-    return { showJobs, chooseCancel, _testCancel: (/** @type {boolean} */ v) => { testCancel = v; } };
+    return { showJobs, chooseCancel, dispose: () => own.dispose(),     // the folder left the workspace (X2-7)
+      _testCancel: (/** @type {boolean} */ v) => { testCancel = v; } };
   }
 
   // for test/integration.js only: another extension must not be able to answer the pickers
@@ -597,7 +694,30 @@ async function activate(context) {
     _testAnswerCancel: (/** @type {boolean} */ ok) => project && project._testCancel(ok),
     _folder: () => folder,
     _makeTask: makeTask,
+    /** The real submit picker: its focus at first and after typing "s", and whether Enter then
+     * submits (review X2-10). */
+    _testSubmitPicker: async () => {
+      const answer = confirmSubmit({ script: 'jobs/x.sh', to: 'scc:/projectnb/x', points: ['array 4 tasks'], warnings: [] });
+      const qp = /** @type {vscode.QuickPick<any>} */ (submitPicker);
+      const wait = (/** @type {number} */ ms) => new Promise(r => setTimeout(r, ms));
+      await wait(300);
+      const first = qp.activeItems.map(i => i.label);
+      qp.value = 's';
+      await wait(300);
+      const typed = qp.activeItems.map(i => i.label);
+      await vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
+      await wait(300);
+      const stillOpen = submitPicker === qp;
+      const cleared = qp.value === '';
+      qp.hide();
+      return { first, typed, stillOpen, cleared, submitted: await answer };
+    },
   };
+}
+
+/** A file's modification time (ms), or -1. @param {vscode.WorkspaceFolder} f @param {string} p */
+async function mtimeOf(f, p) {
+  try { return (await vscode.workspace.fs.stat(vscode.Uri.joinPath(f.uri, p))).mtime; } catch { return -1; }
 }
 
 /** @param {vscode.WorkspaceFolder} f @param {string} p @returns {Promise<string|null>} */

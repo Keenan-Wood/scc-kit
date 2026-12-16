@@ -80,7 +80,12 @@ if len(a) > n:
     except OSError:
         s = e = {}
     o = (int(os.environ.get("SGE_TASK_ID", "1")) - 1) * n % len(a)
-    a = sorted(sorted(a, key=lambda c: (-(e.get(c, 0) - s.get(c, 0)), (c - o) % len(a)))[:n])
+    d = {c: e.get(c, 0) - s.get(c, 0) for c in a}
+    q = max(list(d.values()) + [1])
+    # cores at least 90% as idle as the idlest count as equally idle, so tasks that start
+    # together pick different ones by task number instead of the same few (review R2-2)
+    b = {c: 10 if d[c] >= 0.9 * q else int(10 * d[c] / q) for c in a}
+    a = sorted(sorted(a, key=lambda c: (-b[c], (c - o) % len(a)))[:n])
 print(",".join(map(str, a)))
 ')
 [[ -n $CORES ]] || { echo "could not choose cores"; exit 1; }

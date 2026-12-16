@@ -52,7 +52,7 @@ The kit runs inside **WSL** (Ubuntu on Windows). It needs `ssh`, `rsync` and a s
 
 3. **The scc command and the extension.** Installed from a GitHub release (the newest is on the [Releases](https://github.com/Keenan-Wood/scc-kit/releases) page):
    ```bash
-   uv tool install git+https://github.com/Keenan-Wood/scc-kit@v1.1.1
+   uv tool install git+https://github.com/Keenan-Wood/scc-kit@v1.2.0
    scc extension install          # the matching SCC Jobs extension, into Windows VS Code
    scc doctor                     # checks the tools, the SSH block and the rest
    ```
@@ -63,7 +63,7 @@ The kit runs inside **WSL** (Ubuntu on Windows). It needs `ssh`, `rsync` and a s
 **Opening projects.** Either way works:
 - **Through WSL** (**WSL: Reopen Folder in WSL**). This is recommended.
 - **In Windows.** The extension then runs `scc` through `wsl.exe`. It also starts a small keepalive, so WSL doesn't stop, and take the SSH session and the watcher with it, when no WSL window is open.
-- In either case, keep the project on a Windows drive (e.g. under Dropbox) or in WSL as you prefer.
+- In either case, keep the project on a Windows drive or in WSL as you prefer. A cloud-synced folder (Dropbox, OneDrive) is fine for Public and Internal data, but not for a `/restricted/` project: its fetched results are Confidential too ([Data on the SCC](#data-on-the-scc)).
 
 ## Set up a project
 
@@ -105,7 +105,7 @@ Running `scc init` again is safe. It changes nothing that is already current, an
 4. **Follow it.** The status bar shows progress (e.g. `sweep 12/40 · ~18m`). Click it for the job list and logs; hover for details. **SCC: Open Dashboard** gives a page with every task.
 5. **Results** come back to `results/` and `logs/` by themselves when the job leaves the queue. **SCC: Fetch Results** (`scc fetch`) does it at any time.
 
-**Task terminals** close by themselves on success. A failed one stays open until you press Enter. Submit, session, queue, fetch and cancel are logged with their output in `.scc/tasks.log` (the last ~1 MB); passwords and Duo never pass through it.
+**Task terminals** close by themselves on success. A failed one stays open until you press Enter. Submit, session, queue, fetch and cancel are logged with their output in `.scc/tasks.log` (moved to `tasks.log.1` at 1 MB); passwords and Duo never pass through it.
 
 ## Making jobs
 
@@ -365,7 +365,7 @@ python3 "$SCC_KIT/scc_pool.py" release results/sweep/claims case_17             
 
 ### Checkpoints
 Work that could run past h_rt, or that needs more than 12 hours in total, should save its progress and stop in time, so that a resubmit continues it.
-- **The deadline:** pools pass `SCC_DEADLINE` (epoch seconds) to every unit, with `SCC_DEVICE`, `SCC_POOL_SLOT` and `SCC_POOL_UNIT`.
+- **The deadline:** pools pass `SCC_DEADLINE` (epoch seconds) to every unit, with `SCC_DEVICE`, `SCC_POOL_SLOT` and `SCC_POOL_UNIT`. Single and array jobs (generated, and the templates) set it too: the job's h_rt from its start, less up to 10 minutes.
 - **Exit 3 means "stopped, resubmit"** (`resume_exit`).
   - The worker releases the unit without counting a failure, takes no more units, and exits 3 itself.
   - Other workers of the same job leave the unit alone, since they're just as near their deadlines.
@@ -415,6 +415,8 @@ Submitting copies the project to the SCC, so its data must be allowed there. BU'
 
 If you aren't sure how your data is classified, ask before uploading it (see [Help](#help-from-bu-research-computing)).
 
+**Outputs carry their input's classification.** Results and logs fetched from a `/restricted/` project are Confidential data on your computer. BU's [Minimum Security Standards](https://www.bu.edu/policies/minimum-security-standards/) say such data shouldn't be stored in personal cloud services (Dropbox, OneDrive, Google Drive, iCloud) unless the service is approved, and to keep as few copies as possible. `scc doctor`, `scc preview` and `scc submit` warn when a `/restricted/` project sits in such a folder; to keep results on the SCC only, set `fetch_dirs` to `["logs"]`.
+
 The kit also never uploads credentials or keys, even through `# SCC-INCLUDE:`. It matches their names in any case (`.ENV` as well as `.env`) and in any folder (`app/.streamlit/secrets.toml` as well as `.streamlit/secrets.toml`):
 - **files:** `.env`, `.env.*`, `*.env`, `.envrc`, `.netrc`, `_netrc`, `.git-credentials`, `.pypirc`, `.npmrc`, `.yarnrc.yml`, `pip.conf`, `.condarc`, `.pgpass`, `.my.cnf`, `.s3cfg`, `.boto`, `.databrickscfg`, `.htpasswd`, `rclone.conf`, `.vault-token`, `.terraformrc`, `kaggle.json`, `credentials.json`, `client_secret*.json`, `token.json`, `token.pickle`, `service-account*.json`, `.streamlit/secrets.toml`, `*.tfstate*`, `*.tfvars`;
 - **histories:** `.Renviron`, `.Rhistory`, `.bash_history`, `.python_history`, `.psql_history`;
@@ -437,7 +439,7 @@ Uploaded files can't be written by your group or others on the SCC (`--chmod=go-
   - `/name` only at the root;
   - `dir/` folders only;
   - `*` stays within one folder level, `**` crosses folders;
-  - no `!` re-includes.
+  - no `!` re-includes (a bare `!` clears the whole list); `+ path` re-includes a path an earlier line excluded, as in rsync's own filter rules (`+ data/keep.csv` before `data/`);
 - **`# SCC-INCLUDE: data/run3/ data/calib.csv`** in a job script uploads ignored inputs that this job needs (`includes=[...]` in a spec).
 - **The preview** (`scc preview`, and the check step) shows the file count, the size, the five largest files and each include. It warns above `upload_warn_mb`.
 - **Large shared inputs:** put data many jobs read on the SCC once, under `/projectnb/...`, and read it by absolute path.
@@ -454,10 +456,12 @@ Uploaded files can't be written by your group or others on the SCC (`--chmod=go-
   - **Anything that needs compiling** (a package published only as source, a git or local-path dependency, or a project built with maturin, scikit-build or meson-python): built by a short **build job** (4 cores, 2 hours, your project; with `-l buyin` if `require_buyin` is set, otherwise any node that takes it), and your job is submitted to wait for it (`-hold_jid`). The build job loads your job's `module load` modules, so code compiles against the libraries it runs with, and uses no more than its 4 cores.
   - **You still submit once.** `scc preview` and the confirmation screen say which way it will go, from `uv.lock`. On the login node, `--no-build` has the last word: whatever it refuses goes to the build job.
   - **Following it:** the build job appears in the status bar and `scc status` as `scc_env_<hash>`, and its log comes back as `logs/scc_env.<id>.log`. A second submit with the same lockfile waits for the same build job.
-  - **If the build fails**, the build job stays in the queue in error state, so the job waiting for it never starts. Fix the cause (often a missing module: add its `module load` to the job) and submit again: that removes the failed build job and builds afresh. Jobs also check that their environment is complete before running anything.
+  - **If the build fails**, the build job stays in the queue in error state, so the job waiting for it never starts. Fix the cause (often a missing module: add its `module load` to the job) and submit again: that removes the failed build job, builds afresh, and moves the jobs that were waiting for it to the new build (keeping their other holds). Jobs also check that their environment is complete before running anything.
+  - **If `uv.lock` changes while a build job still waits** in the queue, that build fails (it can't build a lockfile that is gone), and the job held on it can't start. The next submit says which jobs wait for such a build: cancel them and submit them again.
   - A failure on the login node (e.g. a network error) stops the submit before `qsub`.
 - **Using it:** jobs get the path as `SCC_ENV`. Generated jobs and templates put it first on `PATH`, so calls just use `python`/`python3`.
-- **Pruning:** environments no job has started in for `env_prune_days` are removed.
+- **Pruning:** an environment is removed when no submit or job has used it for `env_prune_days` days (`0`: never), and never sooner than `limits.max_hrt` plus a week, so a queued or running job keeps its own. uv's download cache, `.envs/.uv-cache`, which the environments are hardlinked from, is pruned after an environment goes, so the space comes back.
+- **Your SCC login shell** doesn't matter: the kit's remote commands are plain commands, or a bash script sent to `bash -s`, so they work under tcsh or zsh too. `scc doctor` shows it (from the cluster snapshot).
 - **Opting out:** `python_env = "none"`. Without uv, build an env from a requirements file as `scc new --example fetch_test` does.
 - **Windows and WSL on the same folder** would share `.venv`. Give WSL its own with `export UV_PROJECT_ENVIRONMENT=.venv-linux` in WSL's `~/.bashrc`.
 
@@ -520,10 +524,11 @@ The ⊘ button in the job list, the **Cancel** link in the hover, **SCC: Cancel 
   - lets Claude run `scc status`, `scc pool status|check`, `scc config`, `scc doctor` and `scc dashboard` without asking;
   - asks you before `scc new` and `scc preview` (on a spec, `jobs/NAME.py`, both run its Python), and before Claude edits `scc.toml`, `.sccignore`, `.scc/` (the job record) or `.claude/` (these rules and the hook). Edits to `[tool.scc]` in `pyproject.toml` aren't gated: asking before every dependency change would be too much;
   - denies anything that contacts the SCC or changes the job record or settings, as well as `ssh`, `rsync`, `qsub` and `qdel`.
-- **The guard hook:** `.claude/hooks/scc-guard.sh` checks every shell command Claude runs and blocks those that reach the SCC however they're written: another path to `scc`, `uv run` (with uv's options, or `-m scc_kit`), `python -m scc_kit`, `wsl.exe -e`, `bash -c '…'`, a shell reading a here-document, line continuations, comments. When it can't tell (a command name made at run time, a command string for `watch`, `tmux` or `cmd.exe`), it asks you instead of letting the command through. It is registered with `"onFailure": "block"`, so a hook that fails to run blocks the command; that needs Claude Code 2.1.295 or later.
+- **The guard hook:** `.claude/hooks/scc-guard.sh` checks every shell command Claude runs and blocks those that reach the SCC however they're written: another path to `scc`, `uv run` (with uv's options, or `-m scc_kit`), `python -m scc_kit`, `wsl.exe -e`, `bash -c '…'`, a shell reading a here-document, line continuations, comments. It also reads the command strings `watch`, `flock`, `script -c` and `cmd.exe /c` run. When it can't tell (a command name made at run time, a command string for `tmux` or `screen`, such a name as a bare argument), it asks you instead of letting the command through. Claude Code's PowerShell tool (Windows) gets a word check: a command naming one of these asks you; Windows-opened folders need Git Bash, which the hook runs in. It is registered with `"onFailure": "block"`, so a hook that fails to run blocks the command; that needs Claude Code 2.1.295 or later.
 - **Start Claude Code in the project folder:** Claude Code reads `.claude/settings.json` (the rules and the hook) from the folder it starts in. Started in `jobs/` or in a parent folder, it would find the skill but not the rules.
+- **`scc doctor`** checks this setup: the rules and the guard registered (with `onFailure`), the hook file as the kit wrote it, hooks not switched off (`disableAllHooks`), and for `/restricted/` projects the read denials. The rules the kit added are listed in `.claude/.scc-kit.json`; `scc init` removes or changes only those, never your own.
 - **What this does and doesn't guarantee:** the rules and the hook see the command line, not what a program does when it runs. Code Claude writes, such as a spec or a script it then runs, could still reach the SCC through an open SSH session. Treat the permissions as guard rails; review what Claude asks to run, and for repositories you don't trust, use Claude Code's [sandbox](https://code.claude.com/docs/en/sandboxing) or keep the SSH session closed while it works.
-- **Confidential data:** with `remote_dir` under `/restricted/`, `scc init` also denies Claude Code reading `results/` and `logs/`, since they may hold that data and whatever Claude reads goes to the model provider. The cost: Claude can't size the next job from your outputs or debug from logs without you pasting what it may see. Run `scc init` again after changing `remote_dir` to switch this on or off.
+- **Confidential data:** with `remote_dir` under `/restricted/`, Claude Code is denied reading the fetched folders (`fetch_dirs`: `results/` and `logs/` by default), since they may hold that data and whatever Claude reads goes to the model provider. This switches on or off at once when `scc config set remote_dir` (or `fetch_dirs`) changes. The denials cover Claude's file tools and simple shell reads (`cat`, `head`), not a script that opens the files: a guard rail, like the rest. The cost: Claude can't size the next job from your outputs or debug from logs without you pasting what it may see.
 - **Typical use:** Claude writes `jobs/NAME.py`, asks to run `scc new` and `scc preview`, and tells you the script is ready. You review it and submit.
 - **Windows-opened folders:** Claude reads `.scc/status.txt` for job status.
 
@@ -571,11 +576,12 @@ hatch_build.py     packages vscode/ into the wheel as scc_kit/data/scc-jobs.vsix
   - `uv run --group dev python -m pytest`;
   - `node vscode/test/model.test.js`;
   - the VS Code integration test: see the header of `vscode/test/integration.js`.
-- **Continuous integration:** the test workflow runs pytest and the extension's unit tests on every push and pull request.
+- **Continuous integration:** on every push and pull request: pytest (Python 3.11 and 3.13), mypy, the extension's unit tests and `tsc --checkJs`, ruff, shellcheck (every level), actionlint, zizmor, a Windows job, and the VS Code integration test. The Python dev tools are locked in `uv.lock`, and the other tools pinned to exact versions.
 - **Building:** `uv build`.
-- **Releasing:** set `__version__` in `src/scc_kit/__init__.py`, add a CHANGELOG entry, update the `@vX.Y.Z` in the README's and the walkthrough's install lines, tag `vX.Y.Z` and push; the release workflow attaches the wheel and the VSIX to the release.
+- **Releasing:** set `__version__` in `src/scc_kit/__init__.py`, add a CHANGELOG entry, update the `@vX.Y.Z` in the README's and the walkthrough's install lines (a test checks them), tag `vX.Y.Z` and push. The release workflow tests and builds with a read-only token, then a second job attests the files' provenance and publishes the release with the wheel, the source archive, the VSIX and `SHA256SUMS`.
 - **The install source** is `git+https://github.com/Keenan-Wood/scc-kit@v<version>`: `INSTALL_SOURCE` in `src/scc_kit/__init__.py`, and the extension's default when `scc.installSource` is empty. Installs never follow the default branch.
-- **Workflow actions** are pinned to commit SHAs (the tag in a comment); Dependabot proposes updates. Each release also carries `SHA256SUMS` for its files.
+- **Workflow actions** are pinned to commit SHAs (the tag in a comment); Dependabot proposes updates to them and to `uv.lock`, after a week's cooldown.
+- **Checking a download:** `gh attestation verify scc_kit-X.Y.Z-py3-none-any.whl --repo Keenan-Wood/scc-kit` (likewise the VSIX) shows it was built by this repository's release workflow from the tagged commit.
 - **The extension's ID** is `local.scc-status`, from the old SCC Status extension it replaced: keeping the ID makes `scc extension install` update that install in place instead of adding a second extension. Its display name is SCC Jobs. It isn't on the Marketplace, so the `local` publisher is never shown to anyone.
 
 ## License

@@ -22,7 +22,14 @@ SSH_STUB = r"""#!/bin/bash
 printf '%s\n' "ssh $*" >> "$STUB_LOG"
 [[ $1 == -O ]] && exit 1                         # no ControlMaster: nothing to check
 last=${!#}
+if [[ $last == "bash -s"* ]]; then               # a script on stdin (remote_bash): log it too
+  body=$(cat)
+  printf '%s\n%s\n%s\n' "--- stdin" "$body" "---" >> "$STUB_LOG"
+  [[ $body == *"-iname"* && -n ${STUB_SECRETS:-} ]] && printf '%b' "$STUB_SECRETS"
+  exit 0
+fi
 case $last in
+  *scc-env*) echo "READY /projectnb/lab/me/proj/.envs/0123456789ab";;
   *qsub*)
     if [[ -n ${STUB_QSUB_FAIL:-} ]]; then echo "Unable to run job: $STUB_QSUB_FAIL" >&2; exit 1; fi
     echo "submitted (stub: no job ID, so nothing is tracked)";;
@@ -99,8 +106,8 @@ def submit(e, cwd, script):
     return scc_run(e, cwd, "submit", script, "--yes")
 
 
-def jobs_cmd(e, cwd, *args):
-    return subprocess.run([sys.executable, "-m", "scc_kit.jobs", *args], cwd=cwd, env=e,
+def jobs_cmd(e, cwd, *args, input=""):
+    return subprocess.run([sys.executable, "-m", "scc_kit.jobs", *args], cwd=cwd, env=e, input=input,
                           capture_output=True, text=True, encoding="utf-8")
 
 
@@ -285,7 +292,7 @@ def test_job_ids_from_the_record_are_digits_only(stubbed):
     r = scc_run(e, proj, "queue")                       # job 7 left the queue: qacct, then fetch
     assert "can't be SCC jobs" in r.stderr, r.stdout + r.stderr
     sent = log.read_text()
-    assert "for j in 7; do" in sent and "PWNED" not in sent, sent
+    assert "bash -s -- 7\n" in sent and 'qacct -j "$j"' in sent and "PWNED" not in sent, sent
     assert bad not in json.loads(rec.read_text())["jobs"]
 
 
@@ -355,3 +362,128 @@ def test_fetch_takes_files_that_vanished_as_fetched(stubbed):
     assert r.returncode == 0 and "changed on the SCC while copying" in r.stdout, r.stdout + r.stderr
     r = scc_run({**e, "STUB_FETCH_RC": "23"}, proj, "fetch")
     assert r.returncode != 0 and "nothing fetched from results/ (rsync exit 23)" in r.stdout + r.stderr
+
+
+# ---------------------------------------------------------------- 1.2.0
+def remote_commands(log):
+    """The command lines the stub ssh got (what the login shell reads), without -O checks."""
+    out = []
+    for ln in log.read_text().splitlines():
+        if ln.startswith("ssh ") and " -O " not in ln and " scc " in ln:
+            out.append(ln.split(" scc ", 1)[1])
+    return out
+
+
+@needs_linux
+def test_remote_command_lines_read_the_same_in_any_login_shell(stubbed):
+    """E2-5: sshd runs the command with the user's login shell; under tcsh, `VAR=value cmd`
+    and bash loops fail. Anything more than plain commands goes to `bash -s` on stdin."""
+    import re
+    proj, e, log = stubbed
+    (proj / "uv.lock").write_text("version = 1\n")
+    (proj / "jobs" / "mods.sh").write_text(HAND.replace("-N hand", "-N mods").replace(
+        "echo hi", "module load python3/3.12.4 # for numpy\nmodule load gcc && module load cuda/12.2\n"
+                   "  module load -s openmpi\necho hi"))
+    r = submit(e, proj, "jobs/mods.sh")
+    assert "qsub" in log.read_text(), r.stdout + r.stderr
+    assert jobs_cmd(e, proj, "register", "--id", "7", "--name", "x", "--script", "", "--hrt", "1:00:00").returncode == 0
+    scc_run(e, proj, "queue")                                     # job 7 left: qacct through bash -s
+    cmds = remote_commands(log)
+    assert any(c.startswith("bash -s -- 7") for c in cmds), cmds
+    env_call = next(c for c in cmds if "scc-env" in c)
+    assert " env PY_ENV=" in env_call                             # env VAR=value cmd: any shell
+    assert r"ENV_MODULES=python3/3.12.4\ gcc\ cuda/12.2\ openmpi " in env_call, env_call   # E2-14
+    for c in cmds:
+        for part in re.split(r"&&|\|\||[;|]", c):
+            words = part.split()
+            assert words and "=" not in words[0], (c, "VAR=value cmd")
+        assert not re.search(r"\b(for|while|do|done)\b|\$\(|`|\$'|<<", c), c
+
+
+@needs_linux
+def test_fetch_reads_each_unfetched_jobs_remote_dir(stubbed):
+    """E2-6: a job submitted before remote_dir changed is fetched from where it ran."""
+    proj, e, log = stubbed
+    for jid, rd in (("9", "/projectnb/lab/me/old"), ("10", "/projectnb/lab/x;id")):
+        assert jobs_cmd(e, proj, "register", "--id", jid, "--name", "x", "--script", "", "--hrt", "1:00:00",
+                        "--remote-dir", rd).returncode == 0
+    assert jobs_cmd(e, proj, "update").returncode == 0           # both left the queue
+    r = scc_run(e, proj, "fetch")
+    sent = log.read_text()
+    assert "scc:/projectnb/lab/me/old/results/" in sent and "scc:/projectnb/lab/me/proj/results/" in sent
+    assert "x;id" not in sent and "isn't a plain path" in r.stdout + r.stderr
+
+
+@needs_linux
+def test_credentials_left_on_the_scc_are_reported_once(stubbed):
+    """E2-11: files an older kit uploaded stay in remote_dir (uploads never delete)."""
+    proj, e, log = stubbed
+    r = submit({**e, "STUB_SECRETS": "./old/.env\\n./conf/key.pem\\n"}, proj, "jobs/hand.sh")
+    out = r.stdout + r.stderr
+    assert "look like credentials or keys" in out and "old/.env" in out, out
+    assert (proj / ".scc" / "secrets-checked").read_text().strip() == __version__
+    submit(e, proj, "jobs/hand.sh")
+    assert log.read_text().count("-iname") == 1                  # once per kit version
+
+
+@needs_linux
+@pytest.mark.parametrize("ignore,include,ok", [("/data/\n", "", False), ("data/\n", "", False),
+                                               ("/data/\n", "# SCC-INCLUDE: data/\n", True), ("", "", True)])
+def test_companion_file_checked_against_the_real_upload_set(stubbed, ignore, include, ok):
+    """E2-7: a tasks file whose folder .sccignore excludes isn't uploaded."""
+    proj, e, log = stubbed
+    (proj / "data").mkdir()
+    (proj / "data" / "tasks.txt").write_text("echo a\n")
+    (proj / ".sccignore").write_text(ignore)
+    (proj / "jobs" / "arr.sh").write_text(HAND.replace("-N hand", "-N arr\n#$ -t 1-1\n#$ -tc 1").replace(
+        "echo hi", include + "TASKS=data/tasks.txt\nCHUNK=1\necho hi"))
+    r = scc_run(e, proj, "preview", "jobs/arr.sh")
+    assert (r.returncode == 0) == ok, r.stdout + r.stderr
+    assert ok or "data/tasks.txt isn't uploaded" in r.stdout
+
+
+@needs_linux
+@pytest.mark.parametrize("lines,ok,says", [
+    ("#$ -t 5\n#$ -tc 1", True, "array 1 tasks"),                       # E2-15: -t N is an array of one
+    ("#$ -t 08-09\n#$ -tc 1", True, "array 2 tasks"),                   # base 10, not octal
+    ("#$ -t 1-10:0\n#$ -tc 1", False, "step is at least 1"),
+    ("#$ -t 1-10\n#$ -tc 08", True, "at most 8 at once"),
+    ("TASKS=${TASKS:-jobs/x.tasks}\n#$ -t 1-3\n#$ -tc 1", True, "uses a variable"),   # E2-8
+])
+def test_task_ranges_and_values_are_read_as_sge_does(stubbed, lines, ok, says):
+    proj, e, log = stubbed
+    (proj / "jobs" / "r.sh").write_text(HAND.replace("-N hand", "-N r").replace("echo hi", lines + "\necho hi")
+                                        if lines.startswith("TASKS") else HAND.replace("-N hand", "-N r\n" + lines))
+    r = scc_run(e, proj, "preview", "jobs/r.sh")
+    assert (r.returncode == 0) == ok and says in r.stdout + r.stderr, r.stdout + r.stderr
+
+
+@needs_linux
+def test_an_overflowing_h_rt_is_refused(stubbed):
+    proj, e, log = stubbed
+    (proj / "jobs" / "h.sh").write_text(HAND.replace("h_rt=01:00:00", "h_rt=2562047788015216:00:00"))
+    r = scc_run(e, proj, "preview", "jobs/h.sh")
+    assert r.returncode != 0 and "can't read h_rt" in r.stdout, r.stdout
+
+
+@needs_linux
+def test_task_log_rotation_keeps_every_line(stubbed):
+    """E2-12: truncating in place lost lines other tasks wrote meanwhile; a rename doesn't."""
+    proj, e, log = stubbed
+    (proj / ".scc").mkdir(exist_ok=True)
+    big = "x" * 1100000 + "\nlast line of the old log\n"
+    (proj / ".scc" / "tasks.log").write_text(big)
+    r = scc_run(e, proj, "task", "t", "--", "status")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (proj / ".scc" / "tasks.log.1").read_text() == big
+    assert "=== " in (proj / ".scc" / "tasks.log").read_text()
+
+
+@needs_linux
+def test_the_check_file_has_what_the_extension_reads(stubbed):
+    """X2-9: .scc/submit-check.json, as --precheck writes it, against what the extension reads."""
+    proj, e, log = stubbed
+    assert scc_run(e, proj, "submit", "jobs/hand.sh", "--precheck").returncode == 0
+    d = json.loads((proj / ".scc" / "submit-check.json").read_text())
+    assert d["script"] == "jobs/hand.sh" and isinstance(d["at"], float) and d["to"] == "scc:/projectnb/lab/me/proj"
+    assert isinstance(d["points"], list) and isinstance(d["warnings"], list) and d["digest"]

@@ -90,14 +90,18 @@ function childEnv() {
   return { ...process.env, WSL_UTF8: '1' };
 }
 
-/** Start `scc ARGS` in the background, detached (keepalive, starting the watcher). */
-function spawnDetached(/** @type {string[]} */ args, /** @type {vscode.WorkspaceFolder} */ folder) {
+/** Start `scc ARGS` in the background, detached (keepalive, starting the watcher). Its failures
+ * go to `onFail` (the output channel; review X2-12).
+ * @param {string[]} args @param {vscode.WorkspaceFolder} folder @param {(msg: string) => void} [onFail] */
+function spawnDetached(args, folder, onFail = () => {}) {
   const c = processCommand(args, folder);
+  const what = `scc ${args.join(' ')}`;
   try {
     const child = cp.spawn(c.file, c.args, { cwd: c.cwd, detached: true, windowsHide: true, stdio: 'ignore', env: childEnv() });
-    child.on('error', () => { /* reported by the CLI check */ });
+    child.on('error', e => onFail(`${what}: couldn't start: ${e.message}`));
+    child.on('exit', code => { if (code) onFail(`${what}: exit ${code}`); });
     child.unref();
-  } catch { /* reported by the CLI check */ }
+  } catch (e) { onFail(`${what}: couldn't start: ${e instanceof Error ? e.message : e}`); }
 }
 
 /** Windows windows need a keepalive so WSL (the SSH session, the watcher) keeps running. */

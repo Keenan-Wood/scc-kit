@@ -12,7 +12,7 @@ metadata:
 # SCC jobs with scc-kit
 
 ## Rules (always)
-The user submits every job. Never run ssh, scp, sftp, rsync, qsub, qdel, or the `scc` commands that contact the SCC or change the job record: `scc submit`, `session`, `queue`, `fetch`, `cancel`, `watch`, `task`, `keepalive`, `cluster`, `init`, `extension`, `config set`, `config edit`, by any path or launcher (`python -m scc_kit`, `uv run`, `uvx`, `wsl`, `bash -c`), and never write code that calls them. A hook (`.claude/hooks/scc-guard.sh`) blocks these commands; don't look for ways around it: suggest the command to the user instead. If a job looks obsolete, give the user its ID to cancel.
+The user submits every job. Never run ssh, scp, sftp, rsync, qsub, qdel, or the `scc` commands that contact the SCC or change the job record: `scc submit`, `session`, `queue`, `fetch`, `cancel`, `watch`, `task`, `keepalive`, `cluster`, `init`, `extension`, `config set`, `config edit`, by any path or launcher (`python -m scc_kit`, `uv run`, `uvx`, `wsl`, `bash -c`), and never write code that calls them. The user runs these: suggest the exact command instead. A hook (`.claude/hooks/scc-guard.sh`) blocks them when Claude Code was started in the project folder, but the rule holds whether or not it is active (a session started in a subfolder has the skill without the hook); never look for ways around it. If a job looks obsolete, give the user its ID to cancel.
 
 ## Workflow
 1. **Local or SCC?** Run it on the SCC when it would take more than about 45 minutes locally, or needs a GPU or many runs.

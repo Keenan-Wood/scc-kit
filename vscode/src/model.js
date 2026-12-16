@@ -31,11 +31,13 @@
  *   left: seconds to the expected end (negative = overdue); frac: progress 0..1,
  *   by tasks for arrays, by elapsed/expected time for single jobs (timeBased).
  *   stopped: tasks that saved their work and exited RESUME_EXIT before h_rt (resubmit).
- * @typedef {'error'|'session'|'cancelling'|'running'|'queued'|'stopped'|'fetching'|'done'|'idle'} Kind
+ * @typedef {'unreadable'|'error'|'session'|'cancelling'|'running'|'queued'|'stopped'|'fetching'|'done'|'idle'} Kind
  * @typedef {{kind: Kind, subject: JobView[], active: JobView[], recent: JobView[],
  *   watcher: boolean, sessionClosed: number|null, lastChecked: number|null,
  *   nextDue: number|null, pollReason: PollReason|null, now: number, empty: boolean,
- *   pending: JobView[], needsWatcher: boolean}} Model
+ *   pending: JobView[], needsWatcher: boolean, fetchFailing: boolean, unreadable: string|null}} Model
+ *   unreadable: why .scc/jobs.json couldn't be read (the last good state is shown with it);
+ *   fetchFailing: the watcher's fetches of finished jobs are failing (it retries).
  *   kind: what the status bar leads with; subject: the jobs it is about;
  *   sessionClosed: when the watcher found the SCC session closed (null = not known closed).
  */
@@ -86,8 +88,10 @@ function jobView(j, now) {
 
 /**
  * @param {JobRecord|null} rec
- * @param {{now: number, heartbeat: number|null, seen: Set<string>, polling?: Polling}} o
- *   seen: ids of finished jobs already looked at (their results no longer lead).
+ * @param {{now: number, heartbeat: number|null, seen: Set<string>, polling?: Polling,
+ *   unreadable?: string|null}} o
+ *   seen: ids of finished jobs already looked at (their results no longer lead);
+ *   unreadable: the record couldn't be read (rec is then the last good one, or null).
  * @returns {Model}
  */
 function summarize(rec, o) {
@@ -107,7 +111,7 @@ function summarize(rec, o) {
   /** @type {[Kind, JobView[]][]} first non-empty case wins */
   const cases = [
     ['error', [...active.filter(v => v.phase === 'error'), ...unseen.filter(v => v.failed > 0)]],
-    ['session', sessionClosed ? active : []],
+    ['session', sessionClosed ? [...active, ...pending] : []],   // finished, unfetched jobs wait too (X2-8)
     ['cancelling', active.length && active.every(v => v.phase === 'cancelling') ? active : []],
     ['running', active.some(v => v.phase === 'running') ? active : []],
     ['queued', active],
@@ -115,10 +119,12 @@ function summarize(rec, o) {
     ['fetching', recent.filter(v => v.phase === 'fetching')],
     ['done', unseen],                 // includes cancelled jobs (shown as cancelled)
   ];
-  const [kind, subject] = cases.find(([, s]) => s.length) || ['idle', []];
+  const [kind, subject] = o.unreadable ? ['unreadable', []] : cases.find(([, s]) => s.length) || ['idle', []];
 
   return {
-    kind, subject, active, recent, sessionClosed, now, pending,
+    kind: /** @type {Kind} */ (kind), subject, active, recent, sessionClosed, now, pending,
+    unreadable: o.unreadable || null,
+    fetchFailing: Boolean(rec && rec.fetch_failed_at) && pending.length > 0,
     needsWatcher: active.length > 0 || pending.length > 0,
     watcher: o.heartbeat != null && now - o.heartbeat < HEARTBEAT_MAX,
     lastChecked: (rec && rec.last_checked) || null,
@@ -237,7 +243,10 @@ function jobsOf(rec) {
   return Object.entries(raw)
     .filter(([, j]) => j && typeof j === 'object')
     .map(([id, j]) => ({ ...j, id: String(j.id ?? id), name: String(j.name ?? id),
-      state: typeof j.state === 'string' ? j.state : 'unknown' }));
+      state: typeof j.state === 'string' ? j.state : 'unknown',
+      // hand-edited records: text fields stay text (review X2-18)
+      ...(j.summary != null ? { summary: String(j.summary) } : {}),
+      ...(j.description != null ? { description: String(j.description) } : {}) }));
 }
 
 /** Whether a workspace-relative path is a job script or spec the kit may submit: jobs/NAME.sh or

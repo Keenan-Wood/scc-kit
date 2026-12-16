@@ -1,6 +1,8 @@
 # Job status, failures and sizing
 
 ## Where to look (all readable without running anything)
+In a project whose `remote_dir` is under `/restricted/`, `logs/` and `results/` may hold Confidential data: don't read them there ([data-and-uploads.md](data-and-uploads.md)); `.scc/status.txt` and `.scc/jobs.json` are fine.
+
 - `.scc/status.txt`: the same text as `scc status` (use it when the folder is open in Windows, where `scc` isn't available).
 - `.scc/jobs.json`: per job and task: state, exit status, wall time, memory, queue wait, and `why` for failures; per job, `usage` and `advice`.
 - `logs/NAME.JOBID.TASK.log` (single jobs: `NAME.JOBID.log`), and `.scc/watch.log`, `.scc/tasks.log`, `.scc/submissions.log`.

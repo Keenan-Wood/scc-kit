@@ -93,9 +93,10 @@ def run(a: argparse.Namespace) -> int:
             return err(f"say what to run: --call, --command or --run (or run plain `scc new` for the wizard)\n{HELP}", 2)
         if not sys.stdin.isatty():
             return err("the wizard needs a terminal; use a spec file or flags:\n" + HELP, 2)
-        spec = jobgen.wizard(root, cfg)
-        if spec is None:
+        made = jobgen.wizard(root, cfg)
+        if made is None:
             return 1
+        spec = made
         return generate(root, cfg, spec, a, from_wizard=True)
     except jobgen.SpecError as e:
         return err(str(e), 1)
@@ -181,7 +182,8 @@ def generate(root: Path, cfg, spec: Path, a: argparse.Namespace, from_wizard: bo
             if a.dry_run:
                 say(f"[dry run] would write jobs/{pj.name}.sh: {plan.ncalls} calls, h_rt {jobgen.hms(plan.hrt_s)}")
                 continue
-            w = jobgen.write_job(pj, cfg, root, force=a.force, plan=plan, spec=job.spec.as_posix())
+            w = jobgen.write_job(pj, cfg, root, force=a.force, plan=plan,
+                                 spec=job.spec.as_posix() if job.spec else f"jobs/{job.name}.py")
             say(jobgen.describe(w, root, pj))
             say(f"\nnext: submit the pilot (scc submit {w.script.relative_to(root)}, or Ctrl+Alt+S in VS Code);\n"
                 f"after it's fetched: scc new {job.spec} --from-pilot")

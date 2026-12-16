@@ -63,7 +63,7 @@ from pathlib import Path
 try:
     import fcntl
 except ImportError:                 # Windows Python: only the read-only commands work
-    fcntl = None
+    fcntl = None  # type: ignore[assignment]
 
 # Always run as part of the package (python -m scc_kit.jobs). A plain-script fallback would
 # import CPython's built-in _io, not the kit's _io.py (review R2-5).
@@ -338,18 +338,22 @@ def archive_old(st, now):
 
 
 def archived_jobs():
-    """The archived jobs (newest last); unreadable lines are skipped."""
-    out = []
+    """The archived jobs (newest last), each once: a crash between the archive append and the
+    record write archives a job again next time (review R2-4); unreadable lines are skipped."""
+    by_id = {}
     try:
         lines = ARCHIVE.read_text(encoding="utf-8").splitlines()
     except OSError:
-        return out
+        return []
     for line in lines:
         try:
-            out.append(json.loads(line))
+            j = json.loads(line)
         except ValueError:
             continue
-    return out
+        if isinstance(j, dict):
+            by_id.pop(str(j.get("id")), None)              # the later copy wins, in its place
+            by_id[str(j.get("id"))] = j
+    return list(by_id.values())
 
 
 def watcher_running():
@@ -687,8 +691,21 @@ def cmd_register(a):
         }
         if a.summary:
             st["jobs"][a.id]["summary"] = a.summary
+        if a.remote_dir:                  # where its results are, should remote_dir change (E2-6)
+            st["jobs"][a.id]["remote_dir"] = a.remote_dir
     print(f" tracked job {a.id}: expected {hms(exp)} ({src}), ends ~{fmt_t(now + exp)}; "
           f"polled every minute while it waits (every 5 min after 10 min)")
+
+
+def cmd_remote_dirs(a):
+    """The remote_dir of each finished, unfetched job (one per line, each once): a fetch reads
+    them as well as the current remote_dir (review E2-6)."""
+    seen = []
+    for j in load()["jobs"].values():
+        rd = j.get("remote_dir")
+        if j["state"] == "finished" and not j.get("fetched_at") and isinstance(rd, str) and rd and rd not in seen:
+            seen.append(rd)
+    print("\n".join(seen))
 
 
 def cmd_expect(a):
@@ -1242,6 +1259,7 @@ def main(argv=None):
             p.add_argument("--tasks", default="", help="the -t spec (empty for a single job)")
             p.add_argument("--slots", type=int, default=1)
             p.add_argument("--summary", default="", help="instead of the script's SUMMARY line")
+            p.add_argument("--remote-dir", default="", help="the remote_dir it was submitted to")
     sub.add_parser("update")
     sub.add_parser("acct")
     p = sub.add_parser("mark-fetched")
@@ -1251,7 +1269,7 @@ def main(argv=None):
     p.add_argument("--check", action="store_true", help="only verify the job is active (read-only)")
     p = sub.add_parser("dashboard")
     p.add_argument("--open", action="store_true", help="open it in the default browser")
-    for name in ("status", "active", "watch", "start"):
+    for name in ("status", "active", "watch", "start", "remote-dirs"):
         sub.add_parser(name)
     a = ap.parse_args(argv)
     if fcntl is None and a.cmd not in ("status", "active", "expect", "dashboard") \
@@ -1261,7 +1279,8 @@ def main(argv=None):
     run = {"register": cmd_register, "expect": cmd_expect, "update": cmd_update,
            "acct": cmd_acct, "mark-fetched": cmd_mark_fetched, "cancel": cmd_cancel,
            "active": cmd_active, "status": cmd_status,
-           "dashboard": cmd_dashboard, "watch": cmd_watch, "start": cmd_start}[a.cmd]
+           "dashboard": cmd_dashboard, "watch": cmd_watch, "start": cmd_start,
+           "remote-dirs": cmd_remote_dirs}[a.cmd]
     try:
         return run(a) or 0
     except RecordError as e:

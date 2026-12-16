@@ -83,6 +83,14 @@ async function run() {
     api._testAnswerSubmit(undefined);
   }
 
+  // the real picker: starts on Don't submit, and typed keys never submit (review X2-4, X2-10)
+  const pk = await api._testSubmitPicker();
+  out.info.picker = pk;
+  check('picker starts on Don\'t submit', pk.first.length === 1 && /Don't submit/.test(pk.first[0]), JSON.stringify(pk.first));
+  check('typing doesn\'t move the picker to Submit', !pk.typed.some(l => /^\$\(cloud-upload\)|^Submit/.test(l) && !/Don't/.test(l)),
+    JSON.stringify(pk.typed));
+  check('Enter after typing doesn\'t submit', pk.stillOpen && pk.cleared && pk.submitted === false, JSON.stringify(pk));
+
   // a Python file outside jobs/ is never checked or run as a spec (Ctrl+Alt+S in a module)
   await write('scc-calls.txt', '');
   await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri('src/train.py')));

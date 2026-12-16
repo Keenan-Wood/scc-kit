@@ -175,7 +175,10 @@ def offer(mode: str = "ask") -> None:
         if not sys.stdin.isatty() or input("Install it now? [Y/n]: ").strip().lower() not in ("", "y", "yes"):
             print("  Skipped. Later: scc extension install")
             return
-    ok, msg = install(code_cmd())
+    code = code_cmd()
+    if code is None:
+        return
+    ok, msg = install(code)
     print(f"{tag} {msg if ok else 'NOT installed: ' + msg}")
 
 
@@ -200,6 +203,9 @@ def run(a) -> int:
         print("✗ VS Code's `code` command wasn't found. In VS Code: Extensions view > ... > Install from VSIX, "
               f"and pick {vsix_file()}", file=sys.stderr)
         return 2
-    ok, msg = install(code_cmd())
+    code = code_cmd()
+    if code is None:
+        return 2
+    ok, msg = install(code)
     print(("✓ " if ok else "✗ ") + msg)
     return 0 if ok else 1

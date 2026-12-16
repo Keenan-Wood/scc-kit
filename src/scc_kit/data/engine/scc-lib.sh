@@ -15,9 +15,10 @@ ENV_BUILD_CORES=4
 ENV_BUILD_HRT=2:00:00
 warn() { echo "! $*"; }
 secs() { # SGE time (seconds, or H:M:S where an empty field is 0: 100::0 = 100 h) -> seconds;
-  # anything else prints nothing and returns 1, so a caller can't mistake it for a small value
-  if [[ $1 =~ ^[0-9]+$ ]]; then echo $((10#$1)); return 0; fi
-  [[ $1 =~ ^([0-9]*):([0-9]*):([0-9]*)$ ]] || return 1
+  # anything else prints nothing and returns 1, so a caller can't mistake it for a small value.
+  # Fields are bounded, so a huge value can't overflow into a small one (review E2-15).
+  if [[ $1 =~ ^[0-9]{1,10}$ ]]; then echo $((10#$1)); return 0; fi
+  [[ $1 =~ ^([0-9]{0,7}):([0-9]{0,7}):([0-9]{0,7})$ ]] || return 1
   echo $(( 10#${BASH_REMATCH[1]:-0} * 3600 + 10#${BASH_REMATCH[2]:-0} * 60 + 10#${BASH_REMATCH[3]:-0} ))
 }
 # SSH options for every kit connection. An idle master with no traffic gets dropped
@@ -121,10 +122,21 @@ code_matches() { # ERE FILE: does a line that isn't a comment match?
   awk -v re="$1" '!/^[[:space:]]*#/ && $0 ~ re { found = 1 } END { exit !found }' "$2"
 }
 
+companion_files() { # SCRIPT -> the literal TASKS= / UNITS= paths it reads, one per line (a
+  # value with a variable, such as ${TASKS:-jobs/x.tasks}, isn't listed: it can't be read here)
+  sed -nE "s/^(TASKS|UNITS)=[\"']?([^\"' #\$]+).*/\\2/p" "$1"
+}
+
 check_task_lines() { # an array of TASKS with CHUNK covers every command (review E-11)
-  local tasks chunk n need
+  local tasks chunk n need raw
   # awk 'NR == 1', not head -1: head exits early, and under pipefail the writer's SIGPIPE
   # would fail the pipeline (review E2-1)
+  raw=$(sed -nE 's/^TASKS=//p' "$script" | awk 'NR == 1')
+  [[ -n $raw ]] || return 0
+  if [[ $raw == *'$'* ]]; then                         # e.g. TASKS=${TASKS:-jobs/x.tasks} (E2-8)
+    warn "TASKS=$raw uses a variable: the kit can't check that -t covers its lines"
+    return 0
+  fi
   tasks=$(sed -nE "s/^TASKS=[\"']?([^\"' #]+).*/\\1/p" "$script" | awk 'NR == 1')
   [[ -n $tasks ]] || return 0
   if [[ ! -f $tasks ]]; then echo "✗ TASKS=$tasks: not found"; errs=1; return 0; fi
@@ -141,19 +153,33 @@ check_task_lines() { # an array of TASKS with CHUNK covers every command (review
   return 0
 }
 
-check_companion_uploaded() { # the TASKS/UNITS file the job reads is in the upload (review E-11)
-  local f tmpd out
-  for f in $(sed -nE "s/^(TASKS|UNITS)=[\"']?([^\"' #\$]+).*/\\2/p" "$script"); do
+upload_set() { # what submit would upload, by a local rsync dry run (no SCC contact), into
+  # UPLOAD_DIR: set.txt (size and name per file), names.txt, err.txt; UPLOAD_RC is rsync's status
+  UPLOAD_DIR=$(mktemp -d)
+  trap 'rm -rf "${UPLOAD_DIR:-}"' EXIT
+  UPLOAD_RC=0
+  rsync -an --out-format='%l %n' "${EXCLUDES[@]}" ./ "$UPLOAD_DIR/set/" > "$UPLOAD_DIR/all.txt" \
+    2> "$UPLOAD_DIR/err.txt" || UPLOAD_RC=$?
+  grep -v '/$' "$UPLOAD_DIR/all.txt" > "$UPLOAD_DIR/set.txt" || true
+  cut -d' ' -f2- "$UPLOAD_DIR/set.txt" > "$UPLOAD_DIR/names.txt"
+}
+
+check_companion_uploaded() { # the TASKS/UNITS file the job reads is in the upload (review E-11),
+  # judged from the real upload set: rsync also skips a file whose folder .sccignore excludes,
+  # which asking rsync about the file alone doesn't show (review E2-7)
+  local f p inc
+  (( UPLOAD_RC == 0 || UPLOAD_RC == 24 )) || return 0       # the preview reports rsync's error
+  while IFS= read -r f; do
+    f=${f#./}
     [[ -f $f ]] || continue
-    [[ " ${INCLUDES[*]} " == *" $f "* ]] && continue
-    tmpd=$(mktemp -d)
-    out=$(rsync -anR --out-format='%n' "${EXCLUDES[@]}" "./$f" "$tmpd/" 2>/dev/null | grep -v '/$' || true)
-    rm -rf "$tmpd"
-    if [[ -z $out ]]; then
-      echo "✗ $f isn't uploaded (.sccignore excludes it): the job would read an old copy on the SCC, or none"
+    inc=0
+    for p in "${INCLUDES[@]}"; do [[ $f == "$p" || $f == "$p"/* ]] && inc=1; done
+    (( inc )) && continue
+    if ! grep -qxF -- "$f" "$UPLOAD_DIR/names.txt"; then
+      echo "✗ $f isn't uploaded (.sccignore excludes it or its folder): the job would read an old copy on the SCC, or none"
       errs=1
     fi
-  done
+  done < <(companion_files "$script")
   return 0
 }
 
@@ -189,17 +215,10 @@ job_includes() { # '# SCC-INCLUDE: a/ b.csv  # note' lines of SCRIPT -> INCLUDES
   return 0
 }
 
-upload_preview() { # what submit would upload: local rsync dry run, no SCC contact
-  local tmp n bytes p extra rc
-  tmp=$(mktemp -d)
-  # shellcheck disable=SC2064  # expand $tmp now
-  trap "rm -rf '$tmp'; trap - RETURN" RETURN
-  rc=0
-  rsync -an --out-format='%l %n' "${EXCLUDES[@]}" ./ "$tmp/set/" > "$tmp/all.txt" 2> "$tmp/err.txt" || rc=$?
-  grep -v '/$' "$tmp/all.txt" > "$tmp/set.txt" || true
+upload_preview() { # what submit would upload (from upload_set): sizes, the largest files, includes
+  local tmp=$UPLOAD_DIR n bytes p extra rc=$UPLOAD_RC
   if (( rc != 0 && rc != 24 )); then                  # 24: files vanished meanwhile (harmless)
     head -5 "$tmp/err.txt" | sed 's/^/   /'
-    rm -rf "$tmp"
     die "rsync couldn't work out the upload set (exit $rc; e.g. a bad .sccignore line): job not submitted"
   fi
   n=$(wc -l < "$tmp/set.txt")
@@ -211,10 +230,15 @@ upload_preview() { # what submit would upload: local rsync dry run, no SCC conta
   head -5 "$tmp/sorted.txt" | while read -r sz name; do
     printf '   %9s  %s\n' "$(human "$sz")" "$name"
   done
-  cut -d' ' -f2- "$tmp/set.txt" > "$tmp/names.txt"
   for p in "${INCLUDES[@]}"; do
-    rsync -anR --out-format='%l %n' "${BASE_EXCLUDES[@]}" -- "$p" "$tmp/inc/" 2>/dev/null \
-      | grep -v '/$' > "$tmp/inc.txt" || true
+    rc=0
+    rsync -anR --out-format='%l %n' "${BASE_EXCLUDES[@]}" -- "$p" "$tmp/inc/" > "$tmp/inc_all.txt" \
+      2> "$tmp/inc_err.txt" || rc=$?
+    if (( rc != 0 && rc != 24 )); then                # an error isn't "already in the upload set"
+      head -5 "$tmp/inc_err.txt" | sed 's/^/   /'
+      die "rsync couldn't list SCC-INCLUDE $p (exit $rc): job not submitted"
+    fi
+    grep -v '/$' "$tmp/inc_all.txt" > "$tmp/inc.txt" || true
     extra=$(awk 'FILENAME == ARGV[1] { seen[$0]; next }
                  { sz = $1; sub(/^[0-9]+ /, ""); if (!($0 in seen)) { n++; b += sz } }
                  END { printf "%d %.0f", n, b }' "$tmp/names.txt" "$tmp/inc.txt")
@@ -319,11 +343,12 @@ prepare_job() {
   [[ $script != /* && $script != ../* && $script != [A-Za-z]:* ]] || die "job script must be inside this project"
 
   # ---- parse #$ directives ----
-  P=""; cwd=0; buyin=0; hrt=""; t=""; tc=""; pe=""; slots=1; errs=0
+  P=""; cwd=0; buyin=0; hrt=""; t=""; tc=""; pe=""; slots=1; errs=0; hold_jid=""
   gpus=""; gpu_c=""; gpu_type=""; gpu_mem=""
   local line r res
   set -f
   while read -r line; do
+    # shellcheck disable=SC2086  # split into words on purpose (set -f: no globbing)
     set -- ${line#'#$'}
     while (( $# )); do
       case $1 in
@@ -332,6 +357,7 @@ prepare_job() {
         -cwd) cwd=1; shift;;
         -t)  t=${2:-};  shift 2 || shift;;
         -tc) tc=${2:-}; shift 2 || shift;;
+        -hold_jid) hold_jid=${2:-}; shift 2 || shift;;  # kept when the kit adds its own (E2-10)
         -pe) pe=${2:-}; slots=${3:-1}; shift 3 || shift $#;;
         -l)  IFS=, read -ra res <<< "${2:-}"
              for r in "${res[@]}"; do
@@ -365,11 +391,14 @@ prepare_job() {
     errs=1
   fi
   local f
-  for f in jobs/*.tasks jobs/*.units; do
+  while IFS= read -r f; do                         # the tasks or units file this job reads
     if [[ -f $f ]] && grep -q $'\r' "$f"; then
       warn "$f has Windows (CRLF) line endings: its commands would end in a stray CR on the SCC; switch it to LF"
     fi
-  done
+  done < <(companion_files "$script")
+  if [[ -n $hold_jid && ! $hold_jid =~ ^[A-Za-z0-9_.*,-]+$ ]]; then
+    echo "✗ -hold_jid $hold_jid: expected job IDs or names, separated by commas"; errs=1
+  fi
   [[ $P == "$PROJECT" ]] || { echo "✗ needs '#\$ -P $PROJECT' (found: '${P:-none}')"; errs=1; }
   if [[ $REQUIRE_BUYIN == 1 && $buyin != 1 ]]; then echo "✗ needs '#\$ -l buyin'"; errs=1; fi
   if [[ -z $hrt ]]; then echo "✗ needs an explicit '#\$ -l h_rt=HH:MM:SS'"; errs=1
@@ -379,19 +408,26 @@ prepare_job() {
   elif (( buyin == 0 && hrt_s > 12 * 3600 )); then
     warn "h_rt=$hrt is over 12:00:00: most buy-in nodes only run other groups' jobs of 12 hours or less, so this job waits for the shared nodes"
   fi
-  [[ $slots =~ ^[0-9]+$ ]] || { echo "✗ can't read -pe slots ('$slots')"; errs=1; slots=1; }
+  # numbers are read in base 10 (08 is eight, not a bad octal) and kept small (review E2-15)
+  if [[ $slots =~ ^[0-9]{1,4}$ ]]; then slots=$((10#$slots))
+  else echo "✗ can't read -pe slots ('$slots')"; errs=1; slots=1; fi
   if [[ $pe == omp ]] && ! (( slots >= 1 && slots <= 28 || slots == 32 || slots == 36 )); then
     echo "✗ -pe omp $slots: the SCC takes 1 to 28, 32 or 36 cores (RCS recommends 1-4, 8, 16, 28 or 36)"; errs=1
   fi
 
   ntasks=1
   if [[ -n $t ]]; then
-    if [[ $t =~ ^([0-9]+)-([0-9]+)(:([0-9]+))?$ ]]; then
-      ntasks=$(( (BASH_REMATCH[2] - BASH_REMATCH[1]) / ${BASH_REMATCH[4]:-1} + 1 ))
-    else echo "✗ can't read -t '$t'"; errs=1; fi
+    # -t N, -t A-B or -t A-B:STEP, as SGE takes them
+    if [[ $t =~ ^([0-9]{1,7})(-([0-9]{1,7})(:([0-9]{1,7}))?)?$ ]]; then
+      local ta=$((10#${BASH_REMATCH[1]})) tb=$((10#${BASH_REMATCH[3]:-${BASH_REMATCH[1]}})) ts=$((10#${BASH_REMATCH[5]:-1}))
+      if (( ta < 1 || tb < ta || ts < 1 )); then
+        echo "✗ -t $t: task IDs start at 1, the range must not run backwards, and the step is at least 1"; errs=1
+      else ntasks=$(( (tb - ta) / ts + 1 )); fi
+    else echo "✗ can't read -t '$t' (expected N, A-B or A-B:STEP)"; errs=1; fi
     if [[ -z $tc ]]; then echo "✗ array job needs '#\$ -tc N' (max $MAX_TC)"; errs=1
-    elif ! [[ $tc =~ ^[0-9]+$ ]] || (( tc > MAX_TC || tc * slots > MAX_CORES )); then
-      echo "✗ -tc $tc x $slots cores exceeds limits (tc ≤ $MAX_TC, cores ≤ $MAX_CORES)"; errs=1; fi
+    elif ! [[ $tc =~ ^[0-9]{1,6}$ ]] || (( 10#$tc > MAX_TC || 10#$tc * slots > MAX_CORES )); then
+      echo "✗ -tc $tc x $slots cores exceeds limits (tc ≤ $MAX_TC, cores ≤ $MAX_CORES)"; errs=1
+    else tc=$((10#$tc)); fi
   fi
   check_gpus
   check_pool
@@ -400,6 +436,7 @@ prepare_job() {
   check_sccignore
   build_excludes
   job_includes "$script"
+  upload_set
   check_companion_uploaded
   (( errs == 0 )) || die "fix the job script and try again"
 
@@ -414,8 +451,12 @@ prepare_job() {
     plan_line=$("$SCC_PY" -m scc_kit.envplan . 2>/dev/null || true)
     ENV_PLAN=${plan_line%%$'\t'*}
     ENV_SUMMARY=${plan_line#*$'\t'}
-    ENV_MODULES=$(sed -nE 's/^[[:space:]]*module[[:space:]]+load[[:space:]]+//p' "$script" | sed 's/#.*//' \
-                  | tr -s ' \t' '\n\n' | grep -vE '^(-|$)' | paste -sd' ' -) || true
+    # every `module load|add NAMES` on a line, up to a shell operator or a comment:
+    # `module load a && module load b` gives a b, not a && module load b (review E2-14)
+    ENV_MODULES=$(grep -E '^[[:space:]]*[^#]' "$script" | sed 's/[[:space:]]#.*//' \
+                  | grep -oE '(^|[;&|[:space:]])module[[:space:]]+(load|add)[[:space:]]+[^;&|]*' \
+                  | sed -E 's/^[;&|[:space:]]*module[[:space:]]+(load|add)[[:space:]]+//' \
+                  | tr -s ' \t' '\n' | grep -vE '^(-|$)' | paste -sd' ' -) || true
   fi
 
   # ---- summary ----

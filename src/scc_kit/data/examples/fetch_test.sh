@@ -14,7 +14,7 @@
 #$ -l h_rt=00:20:00
 #$ -cwd
 #$ -j y
-#$ -o logs/$JOB_NAME.$TASK_ID.log
+#$ -o logs/$JOB_NAME.$JOB_ID.$TASK_ID.log
 
 TASKS=jobs/fetch_test.tasks
 CHUNK=1

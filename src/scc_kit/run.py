@@ -67,8 +67,8 @@ def provide_scc_kit() -> None:
     except ImportError:
         pass
     shim = types.ModuleType("scc_kit")
-    shim.Stop = Stop
-    shim.deadline_left = deadline_left
+    setattr(shim, "Stop", Stop)                  # noqa: B010  (a module made at run time)
+    setattr(shim, "deadline_left", deadline_left)  # noqa: B010
     shim.__doc__ = "Minimal scc_kit provided by scc_run.py inside SCC jobs."
     sys.modules["scc_kit"] = shim
 
@@ -90,6 +90,8 @@ def load_function(target: str):
             raise SystemExit(f"scc_run: {path} not found (run from the project root)")
         name = "_scc_target_" + "".join(c if c.isalnum() else "_" for c in path.with_suffix("").as_posix())
         spec = importlib.util.spec_from_file_location(name, str(path))
+        if spec is None or spec.loader is None:
+            raise SystemExit(f"scc_run: can't load {path} as Python")
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
         spec.loader.exec_module(module)

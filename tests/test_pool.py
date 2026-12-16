@@ -144,3 +144,19 @@ def test_claim_owned_by_owner_json_not_mkdir(tmp_path):
     (claims / "case_1").mkdir(parents=True)                 # mkdir happened, owner.json didn't
     assert pool_mod.claim(claims, "case_1") is True
     assert pool_mod.claim(claims, "case_1") is False        # now owned
+
+
+@needs_linux
+def test_one_failed_unit_fails_one_task(tmp_path):
+    """D2-3: one unit failing out made every later worker exit 1, so the job read "1 ok, 3
+    failed" for one bad unit. Only the worker whose attempt failed it out exits 1 now."""
+    (tmp_path / "jobs").mkdir()
+    (tmp_path / "jobs" / "u.units").write_text("any run true # a\nany run true # b\nany run false # bad\n")
+    run = ["run", "--units", "jobs/u.units", "--device", "cpu", "--budget", "1:00", "--est", "run=0"]
+    codes = [pool(tmp_path, *run, env={"JOB_ID": "100", "SGE_TASK_ID": str(w)}).returncode for w in (1, 2, 3, 4)]
+    assert codes == [0, 1, 0, 0], codes
+    st = pool(tmp_path, "status", "--units", "jobs/u.units").stdout
+    assert "2 done" in st and "1 failed out" in st
+    # a resubmit can't finish the pool: its workers say so
+    r = pool(tmp_path, *run, env={"JOB_ID": "101", "SGE_TASK_ID": "1"})
+    assert r.returncode == 1 and "1 unit(s) failed out" in r.stdout

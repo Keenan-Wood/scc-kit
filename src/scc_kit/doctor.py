@@ -107,6 +107,10 @@ def run() -> int:
                 ok(f"{cores} cores at once in the shared GPU queues: {per} per GPU covers limits.max_cores_per_gpu")
         for e in snap.get("errors", []):
             warn(f"snapshot: {e}")
+        shell = str(snap.get("shell") or "")
+        if shell:                                        # the kit's remote commands work in any of them (E2-5)
+            ok(f"your SCC login shell is {shell.rsplit('/', 1)[-1]}"
+               + ("" if shell.endswith("/bash") else ": the kit sends its remote work through bash, so that's fine"))
 
     print("this project")
     if root is None:
@@ -132,14 +136,29 @@ def run() -> int:
                  f"check them in {cfg.project_path}; remove the ones you didn't set")
         from .cli import _ver, stamp_of
         stamp = stamp_of(root)
-        if not (root / ".claude" / "hooks" / "scc-guard.sh").is_file():
-            warn("no Claude Code guard hook (.claude/hooks/scc-guard.sh)", "scc init adds it")
+        if str(cfg["remote_dir"]).startswith("/restricted/"):
+            from .init import sync_folder
+            synced = sync_folder(root)
+            if synced:                                   # review S2-1
+                warn(f"this project is in {synced}, a cloud-synced folder: results and logs fetched from "
+                     "/restricted/ carry the input's classification (Confidential) and would be copied to "
+                     "that cloud service", "move the project out of the synced folder, or keep fetch_dirs to logs")
         if stamp is None:
             fail("the scc-jobs skill (.claude/skills/scc-jobs/) is missing", "scc init")
         elif _ver(stamp) < _ver(__version__):
             warn(f"project files from scc-kit {stamp}", "scc init updates them")
         else:
             ok("project files current")
+
+    if root is not None:
+        from .init import claude_problems
+        print("Claude Code")
+        probs = claude_problems(root, cfg)
+        for level, what, fix in probs:
+            (fail if level == "fail" else warn)(what, fix)
+        if not probs:
+            ok("permission rules and the guard hook are in place")
+        print(f"  · they apply when Claude Code starts in {root} (not in jobs/ or a parent folder)")
 
     print("VS Code")
     from .vsix import status

@@ -15,6 +15,7 @@ import copy
 import os
 import re
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -330,7 +331,7 @@ class Config:
         return out
 
 
-def load(root: Path | None, env: dict | None = None) -> Config:
+def load(root: Path | None, env: Mapping[str, str] | None = None) -> Config:
     """All layers merged and checked; problems go to .errors (never raises for bad values)."""
     env = os.environ if env is None else env
     cfg = Config(root=root)

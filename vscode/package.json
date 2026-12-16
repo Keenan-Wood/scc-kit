@@ -2,7 +2,7 @@
   "name": "scc-status",
   "displayName": "SCC Jobs",
   "description": "Make, submit and follow BU SCC batch jobs from VS Code: the front end of the scc command (scc-kit).",
-  "version": "1.0.0",
+  "version": "0.0.0-dev",
   "publisher": "local",
   "license": "MIT",
   "repository": {

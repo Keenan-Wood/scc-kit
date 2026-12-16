@@ -169,14 +169,10 @@ BLOCKED += [
 
 # Commands the guard can't follow: it asks the user (JSON "ask"), and doesn't let them through
 ASK = [
-    "watch -n 30 'ssh scc qstat'",
-    "flock /tmp/l ssh scc qstat",
     "tmux new -d 'scc fetch'",
     "screen -dm ssh scc",
-    "script -qc 'ssh scc qstat' /dev/null",
-    "cmd.exe /c ssh scc qstat",
-    "powershell.exe -Command \"wsl scc fetch\"",
-    ">/dev/null ssh scc qstat",                                  # a leading redirection
+    "powershell.exe -Command \"wsl scc fetch\"",               # not sh syntax: the tripwire
+    "powershell -EncodedCommand ZQBjAGgAbwA=",
     "$(which scc) submit jobs/x.sh",                             # names made at run time
     "\"$(command -v scc)\" fetch",
     "a=ss; ${a}h scc",
@@ -187,6 +183,28 @@ ASK = [
     "make deploy ssh",                                           # tripwire: an unquoted argument
 ]
 BLOCKED.append("parallel ssh {} qstat ::: scc")
+BLOCKED += [
+    # 1.2.0: command strings these programs run are parsed (review C2-4)
+    "watch -n 30 'ssh scc qstat'",
+    "watch ssh scc qstat",
+    "flock /tmp/l ssh scc qstat",
+    "flock /tmp/l -c 'scc fetch'",
+    "script -qc 'ssh scc qstat' /dev/null",
+    "cmd.exe /c ssh scc qstat",
+    "cmd /C wsl scc queue",
+    ">/dev/null ssh scc qstat",                                   # a redirection's target is a file
+    "2>&1 scc fetch",
+    "tee >(ssh scc qstat) < x",                                   # process substitution: a command
+    "git config core.sshCommand 'ssh -i k'",                     # C2-18: config keys still count
+]
+ALLOWED += [
+    "python3 -m scc_kit.jobs cancel --id 5 --check",             # C2-18: read-only
+    "git log --grep=sshCommand",
+    "git commit -m 'document GIT_SSH_COMMAND'",
+    "cat < src/scc_kit/data/engine/scc-submit",                   # a redirection's target is data
+    "wc -l < ssh",
+    "ls > ssh.txt 2>&1",
+]
 
 ALLOWED += [
     "git commit -F - <<'EOF'\nfix ssh and qsub handling; scc submit wording\nEOF",
@@ -266,3 +284,12 @@ def test_a_large_command_is_checked_in_time():
     assert r.returncode == 2 or decision(r) == "ask"            # the ssh after it is never let through
     r = guard(f"cat > notes.md <<'EOF'\n{body[:30000]}EOF\nls")
     assert r.returncode == 0 and decision(r) == "", r.stdout     # under the limit: the body is data
+
+
+@needs_bash
+def test_powershell_commands_get_the_tripwire():
+    """C2-8: the PowerShell tool is outside the Bash rules; the guard checks its text."""
+    r = guard("wsl scc fetch", tool="PowerShell")
+    assert r.returncode == 0 and decision(r) == "ask", r.stdout
+    r = guard("Get-ChildItem jobs", tool="PowerShell")
+    assert r.returncode == 0 and decision(r) == "", r.stdout
