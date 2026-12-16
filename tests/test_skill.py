@@ -72,6 +72,17 @@ def test_init_installs_updates_and_prunes_the_skill(proj, scc):
     assert "0 change(s)" in r.stdout
 
 
+def test_nothing_points_at_the_retired_scc_md():
+    """U2-1: the guard's message and the walkthrough named .claude/scc.md, which init removes."""
+    root = SKILL.parents[3].parent                       # the repository (or the installed package)
+    texts = [SKILL.parent.parent / "templates" / "scc-guard.sh", *SKILL.rglob("*.md")]
+    walk = root / "vscode" / "walkthrough"
+    if walk.is_dir():
+        texts += sorted(walk.glob("*.md"))
+    for f in texts:
+        assert ".claude/scc.md" not in f.read_text(encoding="utf-8"), f
+
+
 def test_a_1_0_project_moves_from_scc_md_to_the_skill(proj, scc):
     """1.0.x wrote .claude/scc.md and a CLAUDE.md pointer to it: init replaces both."""
     claude = proj / ".claude"

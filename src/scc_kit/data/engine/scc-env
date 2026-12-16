@@ -138,13 +138,16 @@ fi
 exec 9>"$root/.lock"
 flock 9                                   # one decision at a time (two submits at once)
 
-submit_build() { # qsub the build job; prints its ID
+submit_build() { # qsub the build job; prints its ID, or what qsub said instead
   local opts=(-terse -P "$PROJECT" -N "scc_env_$key" -cwd -j y -o 'logs/scc_env.$JOB_ID.log'
               -l "h_rt=$HRT" -pe omp "$CORES_N"
               -v "SCC_ENV_KEY=$key,ENV_MODULES=${ENV_MODULES:-},PY_ENV=${PY_ENV:-auto}" -b y)
+  local out id
   [[ ${REQUIRE_BUYIN:-0} == 1 ]] && opts+=(-l buyin)
   mkdir -p logs
-  qsub "${opts[@]}" bash -l "$KIT/scc-env" --build | head -1 | cut -d. -f1
+  out=$(qsub "${opts[@]}" bash -l "$KIT/scc-env" --build 2>&1) || true
+  id=$(sed -nE 's/^([0-9]+)([.].*)?$/\1/p' <<< "$out" | awk 'NR == 1')
+  if [[ -n $id ]]; then echo "$id"; else echo "${out//$'\n'/ }"; fi
 }
 
 build_state() { # JOB_ID -> alive | gone | unknown (one failed qstat doesn't make a live build dead)
@@ -167,9 +170,14 @@ else
     [[ $old =~ ^[0-9]+$ ]] || old=""
     say " python env $key: the last build job (${old:-?}) failed, see logs/scc_env.${old:-?}.log; trying again"
     # jobs submitted earlier wait for it: they are moved to the new build (or released once the
-    # env is ready) before it is deleted, so none starts on an env that isn't there
-    [[ -n $old ]] && waiting=$(qstat -j "$old" 2>/dev/null | sed -nE 's/^jid_successor_list:[[:space:]]*//p' | tr -d ' ')
-    rm -f "$failed"
+    # env is ready) before it is deleted, so none starts on an env that isn't there. A build
+    # job that is gone (qdel'd, cleaned up) has no waiting jobs left (review E2-2).
+    if [[ -n $old ]]; then
+      waiting=$(qstat -j "$old" 2>/dev/null | sed -nE 's/^jid_successor_list:[[:space:]]*//p' | tr -d ' ') \
+        || waiting=""
+    fi
+    # .failed-<key> stays until the old job is retired below: if this retry fails too, the
+    # next submit still knows about it and the jobs waiting on it (review E2-3)
   fi
   id=$(cat "$building" 2>/dev/null || true)
   state=gone
@@ -191,7 +199,7 @@ else
         say " python env $key: installed in $(( $(date +%s) - t0 )) s"
         result="READY $env"
       elif grep -q -- '--no-build' "$log"; then
-        say " python env $key: $(grep -o 'Distribution `[^`]*`' "$log" | head -3 | tr '\n' ' ')needs compiling"
+        say " python env $key: $(grep -o 'Distribution `[^`]*`' "$log" | awk 'NR <= 3' | tr '\n' ' ')needs compiling"
         plan=job
       else
         cat "$log" >&2
@@ -225,6 +233,8 @@ if [[ -n $old ]]; then                       # retire the failed build job
     say " python env $key: job(s) $waiting were waiting for it; the env is ready now, so they start"
   fi
   qdel "$old" > /dev/null 2>&1 || true
+  # only if it still names the old job (not a newer build's failure)
+  [[ $(cat "$failed" 2>/dev/null || true) == "$old" ]] && rm -f "$failed"
 fi
 
 # a submit using the env counts as use (jobs also touch it when they start)

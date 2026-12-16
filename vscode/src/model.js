@@ -15,9 +15,11 @@
  *   finished_at: number|null, fetched_at: number|null, hrt?: string, slots?: number,
  *   gpus?: number, summary?: string, description?: string, tasks?: Record<string, Task>,
  *   acct?: {ok: number, failed: number, stopped?: number, at: number}, acct_error?: string,
+ *   acct_pending?: boolean, acct_tries?: number,
  *   usage?: Record<string, number|null>, advice?: string[], cancelled_at?: number}} Job
  * @typedef {{jobs: Record<string, Job>, last_auto_poll?: number,
- *   last_checked?: number|null, session_closed?: number|null}} JobRecord
+ *   last_checked?: number|null, session_closed?: number|null,
+ *   fetch_failed_at?: number, fetch_error?: string}} JobRecord
  * @typedef {{queueSec: number, longMin: number}} Polling  QUEUE_POLL_SEC, LONG_POLL_MIN
  * @typedef {'queue'|'end'|'long'|'cancel'|'acct'} PollReason
  *

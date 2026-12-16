@@ -129,25 +129,140 @@ BLOCKED += [
     "echo \"a $(echo \"$(scc queue)\")\"",
     "{ echo a; ssh scc qstat; }",                                # a command group is still checked
     "true && { scc fetch; }",
+    # review C2-1: a line continuation is not a word
+    "scc \\\n  submit jobs/x.sh",
+    "~/.local/bin/scc \\\n  submit jobs/x.sh",
+    "uv run \\\n  scc submit jobs/x.sh",
+    "wsl.exe -d Ubuntu -e bash -lc \\\n  'cd ~/proj && scc fetch'",
+    "python3 -m scc_kit \\\n  queue",
+    "timeout 60 \\\n  ssh scc qstat",
+    "echo \"a\\\nb\" && ssh scc",
+    # review C2-2: a comment (with an apostrophe, or a <<) is skipped, not read as a quote
+    "# Let's check the queue\nwsl scc queue",
+    "# it's ready\nuv run scc submit jobs/x.sh",
+    "cd ~/proj # the user's project\nbash -lc 'scc fetch'",
+    "# Let's look at the queue\nssh scc qstat -u $USER",
+    "# see <<EOF\nssh scc qstat",
+    # review C2-3: uv's own options, and uv run -m
+    "uv --directory ~/proj run scc submit jobs/x.sh",
+    "uv --project ~/proj run scc queue",
+    "uv -q run scc fetch",
+    "uv run -m scc_kit submit jobs/x.sh",
+    "uv run --module scc_kit fetch",
+    "uv run --module=scc_kit fetch",
+    # review C2-4: wrapper options with values, shells fed a here-document, arithmetic
+    "env -u DISPLAY ssh scc qstat",
+    "env -C /tmp scc submit jobs/x.sh",
+    "env -S 'ssh scc qstat'",
+    "stdbuf -o 0 ssh scc qstat",
+    "bash -O extglob -c 'ssh scc qstat'",
+    "bash -c -- 'scc fetch'",
+    "bash <<'EOF'\nssh scc qstat\nEOF",
+    "sh -s <<'EOF'\ncd x\nscc submit jobs/x.sh\nEOF",
+    "(( m = 1 << 3 ))\nssh scc qstat",
+    "echo $(( 1 << 2 ))\nssh scc qstat",
+    "function f { ssh scc qstat; }; f",
+    "coproc ssh scc qstat",
+    # review C2-12: these change setup or settings
+    "scc extension install",
 ]
+
+# Commands the guard can't follow: it asks the user (JSON "ask"), and doesn't let them through
+ASK = [
+    "watch -n 30 'ssh scc qstat'",
+    "flock /tmp/l ssh scc qstat",
+    "tmux new -d 'scc fetch'",
+    "screen -dm ssh scc",
+    "script -qc 'ssh scc qstat' /dev/null",
+    "cmd.exe /c ssh scc qstat",
+    "powershell.exe -Command \"wsl scc fetch\"",
+    ">/dev/null ssh scc qstat",                                  # a leading redirection
+    "$(which scc) submit jobs/x.sh",                             # names made at run time
+    "\"$(command -v scc)\" fetch",
+    "a=ss; ${a}h scc",
+    "$'ssh' scc",
+    "\"$PY\" -m scc_kit submit jobs/x.sh",
+    "bash <<< 'ssh scc qstat'",
+    "echo 'unterminated",                                        # bash would refuse it: misread
+    "make deploy ssh",                                           # tripwire: an unquoted argument
+]
+BLOCKED.append("parallel ssh {} qstat ::: scc")
+
+ALLOWED += [
+    "git commit -F - <<'EOF'\nfix ssh and qsub handling; scc submit wording\nEOF",
+    "git commit -m \"Guard: ssh, qsub\" -m \"scc submit wording\"",
+    "# a comment about ssh and scc submit\nls",
+    "# Let's list the files\nls -la",
+    "ls \\\n  -la",
+    "echo $(( 1 << 3 ))",
+    "(( n = 1 << 3 )); echo $n",
+    "watch -n 5 nvidia-smi",
+    "tmux new -d 'python train.py'",
+    "shellcheck -S warning -x src/scc_kit/data/engine/scc-submit",   # an engine script as data
+    "pytest -k 'qsub and ssh'",
+    "uv run --group dev python -m pytest -q",
+    "MSYS_NO_PATHCONV=1 wsl.exe -e bash -lc 'cd \"$(wslpath \"$0\")\" && UV_PROJECT_ENVIRONMENT=/tmp/v "
+    "~/.local/bin/uv run -q --group dev python -m pytest -q' \"$(pwd -W)\"",
+    "python - <<'EOF'\nimport subprocess\nsubprocess.run(['ls'])\nEOF",
+    "x=$(date); echo \"$x\"",
+]
+
+
+def decision(r):
+    """'ask' when the hook asked Claude Code to ask the user, else ''."""
+    try:
+        return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"]
+    except (ValueError, KeyError, TypeError):
+        return ""
 
 
 @needs_bash
 @pytest.mark.parametrize("command", BLOCKED)
 def test_blocks(command):
     r = guard(command)
-    assert r.returncode == 2 and "SCC kit guard" in r.stderr, (command, r.stderr)
+    assert r.returncode == 2 and "SCC kit guard" in r.stderr, (command, r.returncode, r.stdout, r.stderr)
+    assert ".claude/skills/scc-jobs/SKILL.md" in r.stderr and ".claude/scc.md" not in r.stderr
+
+
+@needs_bash
+@pytest.mark.parametrize("command", ASK)
+def test_asks_when_it_cant_tell(command):
+    r = guard(command)
+    assert r.returncode == 0 and decision(r) == "ask", (command, r.returncode, r.stdout, r.stderr)
 
 
 @needs_bash
 @pytest.mark.parametrize("command", ALLOWED)
 def test_allows(command):
     r = guard(command)
-    assert r.returncode == 0, (command, r.stderr)
+    assert r.returncode == 0 and decision(r) == "", (command, r.stdout, r.stderr)
 
 
 @needs_bash
-def test_other_tools_and_bad_input_pass():
+def test_setup_commands_get_their_own_reason():
+    """C2-12: init, extension and config set change setup or settings; they don't contact the SCC."""
+    assert "changes this project's or the user's setup" in guard("scc init --yes").stderr
+    assert "changes this project's or the user's settings" in guard("scc config set host x").stderr
+    assert "contacts the SCC" in guard("scc fetch").stderr
+
+
+@needs_bash
+def test_other_tools_pass_and_unreadable_input_is_blocked():
+    """C2-6: a Bash call the guard can't read is blocked (fail closed), not waved through."""
     assert guard("ssh scc", tool="Read").returncode == 0
-    r = subprocess.run([BASH, str(HOOK)], input="not json", capture_output=True, text=True, encoding="utf-8")
-    assert r.returncode == 0
+    for bad in ("not json", '{"tool_name": "Bash", "tool_input": {}}', '{"tool_name": "Bash", "tool_input": {"command": "ssh'):
+        r = subprocess.run([BASH, str(HOOK)], input=bad, capture_output=True, text=True, encoding="utf-8")
+        assert r.returncode == 2 and "couldn't be read" in r.stderr, bad
+
+
+@needs_bash
+def test_a_large_command_is_checked_in_time():
+    """C2-5: a heredoc of tens of KB took a minute (and a timed-out hook lets the command run)."""
+    import time
+    body = "a line about ssh, qsub and scc submit, written to a file\n" * 1200      # ~67 KB
+    t0 = time.time()
+    r = guard(f"cat > notes.md <<'EOF'\n{body}EOF\nssh scc qstat")
+    assert r.returncode in (0, 2) and time.time() - t0 < 10
+    assert r.returncode == 2 or decision(r) == "ask"            # the ssh after it is never let through
+    r = guard(f"cat > notes.md <<'EOF'\n{body[:30000]}EOF\nls")
+    assert r.returncode == 0 and decision(r) == "", r.stdout     # under the limit: the body is data

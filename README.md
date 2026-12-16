@@ -52,7 +52,7 @@ The kit runs inside **WSL** (Ubuntu on Windows). It needs `ssh`, `rsync` and a s
 
 3. **The scc command and the extension.** Installed from a GitHub release (the newest is on the [Releases](https://github.com/Keenan-Wood/scc-kit/releases) page):
    ```bash
-   uv tool install git+https://github.com/Keenan-Wood/scc-kit@v1.1.0
+   uv tool install git+https://github.com/Keenan-Wood/scc-kit@v1.1.1
    scc extension install          # the matching SCC Jobs extension, into Windows VS Code
    scc doctor                     # checks the tools, the SSH block and the rest
    ```
@@ -415,10 +415,10 @@ Submitting copies the project to the SCC, so its data must be allowed there. BU'
 
 If you aren't sure how your data is classified, ask before uploading it (see [Help](#help-from-bu-research-computing)).
 
-The kit also never uploads credentials or keys, even through `# SCC-INCLUDE:`, and matches their names in any case (`.ENV` as well as `.env`):
-- **files:** `.env`, `.env.*`, `.envrc`, `.netrc`, `_netrc`, `.git-credentials`, `.pypirc`, `.pgpass`, `.my.cnf`, `.s3cfg`, `.boto`, `rclone.conf`, `.vault-token`, `kaggle.json`, `credentials.json`, `client_secret*.json`, `token.json`, `token.pickle`, `service-account*.json`, `.streamlit/secrets.toml`, `*.tfstate*`;
+The kit also never uploads credentials or keys, even through `# SCC-INCLUDE:`. It matches their names in any case (`.ENV` as well as `.env`) and in any folder (`app/.streamlit/secrets.toml` as well as `.streamlit/secrets.toml`):
+- **files:** `.env`, `.env.*`, `*.env`, `.envrc`, `.netrc`, `_netrc`, `.git-credentials`, `.pypirc`, `.npmrc`, `.yarnrc.yml`, `pip.conf`, `.condarc`, `.pgpass`, `.my.cnf`, `.s3cfg`, `.boto`, `.databrickscfg`, `.htpasswd`, `rclone.conf`, `.vault-token`, `.terraformrc`, `kaggle.json`, `credentials.json`, `client_secret*.json`, `token.json`, `token.pickle`, `service-account*.json`, `.streamlit/secrets.toml`, `*.tfstate*`, `*.tfvars`;
 - **histories:** `.Renviron`, `.Rhistory`, `.bash_history`, `.python_history`, `.psql_history`;
-- **folders:** `.ssh/`, `.aws/`, `.gnupg/`, `.docker/`, `.kube/`, `.kaggle/`, `.huggingface/`, `.secrets/`, `.terraform/`, `.config/gcloud/`, `.config/gh/`;
+- **folders:** `.ssh/`, `.aws/`, `.azure/`, `.gnupg/`, `.docker/`, `.kube/`, `.kaggle/`, `.huggingface/`, `.cache/huggingface/`, `.secrets/`, `.terraform/`, `.pip/`, `.config/gcloud/`, `.config/gh/`;
 - **keys and key stores:** `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.ppk`, `*.kdbx`, `*.jks`, `*.keystore`, `*.ovpn`, `*.gpg`, and SSH keys (`id_rsa*`, `id_ed25519*`, …).
 
 If a data file of yours has one of these names, rename it, or the job won't see it on the SCC.
@@ -518,9 +518,10 @@ The ⊘ button in the job list, the **Cancel** link in the hover, **SCC: Cancel 
   - `CLAUDE.md` gets one sentence pointing to it, which also says never to run commands that contact the SCC.
 - **The permissions:** `.claude/settings.json`:
   - lets Claude run `scc status`, `scc pool status|check`, `scc config`, `scc doctor` and `scc dashboard` without asking;
-  - asks you before `scc new` and `scc preview` (on a spec, `jobs/NAME.py`, both run its Python) and before Claude edits `scc.toml`;
+  - asks you before `scc new` and `scc preview` (on a spec, `jobs/NAME.py`, both run its Python), and before Claude edits `scc.toml`, `.sccignore`, `.scc/` (the job record) or `.claude/` (these rules and the hook). Edits to `[tool.scc]` in `pyproject.toml` aren't gated: asking before every dependency change would be too much;
   - denies anything that contacts the SCC or changes the job record or settings, as well as `ssh`, `rsync`, `qsub` and `qdel`.
-- **The guard hook:** `.claude/hooks/scc-guard.sh` checks every shell command Claude runs and blocks those that reach the SCC however they're written: another path to `scc`, `uv run`, `python -m scc_kit`, `wsl.exe -e`, `bash -c '…'`.
+- **The guard hook:** `.claude/hooks/scc-guard.sh` checks every shell command Claude runs and blocks those that reach the SCC however they're written: another path to `scc`, `uv run` (with uv's options, or `-m scc_kit`), `python -m scc_kit`, `wsl.exe -e`, `bash -c '…'`, a shell reading a here-document, line continuations, comments. When it can't tell (a command name made at run time, a command string for `watch`, `tmux` or `cmd.exe`), it asks you instead of letting the command through. It is registered with `"onFailure": "block"`, so a hook that fails to run blocks the command; that needs Claude Code 2.1.295 or later.
+- **Start Claude Code in the project folder:** Claude Code reads `.claude/settings.json` (the rules and the hook) from the folder it starts in. Started in `jobs/` or in a parent folder, it would find the skill but not the rules.
 - **What this does and doesn't guarantee:** the rules and the hook see the command line, not what a program does when it runs. Code Claude writes, such as a spec or a script it then runs, could still reach the SCC through an open SSH session. Treat the permissions as guard rails; review what Claude asks to run, and for repositories you don't trust, use Claude Code's [sandbox](https://code.claude.com/docs/en/sandboxing) or keep the SSH session closed while it works.
 - **Confidential data:** with `remote_dir` under `/restricted/`, `scc init` also denies Claude Code reading `results/` and `logs/`, since they may hold that data and whatever Claude reads goes to the model provider. The cost: Claude can't size the next job from your outputs or debug from logs without you pasting what it may see. Run `scc init` again after changing `remote_dir` to switch this on or off.
 - **Typical use:** Claude writes `jobs/NAME.py`, asks to run `scc new` and `scc preview`, and tells you the script is ready. You review it and submit.

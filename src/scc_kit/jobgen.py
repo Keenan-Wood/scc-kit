@@ -373,6 +373,8 @@ def make_plan(job: Job, cfg) -> Plan:
     if cores not in OMP_CORES:
         raise SpecError(f"cores={cores}: the SCC's '-pe omp' takes 1 to 28, 32 or 36 cores")
     max_label = "limits.max_hrt " + v["limits.max_hrt"]
+    rx = v.get("resume_exit", 3)
+    stop_with = f"exit {rx}" if rx else "stop (resume_exit is 0: set it to resume)"   # D2-2
     if max_s > secs(SCC_MAX_HRT):
         max_s, max_label = secs(SCC_MAX_HRT), f"{SCC_MAX_HRT} (the SCC's longest h_rt)"
     if gpus and max_s > secs(GPU_MAX_HRT):
@@ -417,7 +419,7 @@ def make_plan(job: Job, cfg) -> Plan:
             else:
                 raise SpecError(f"{job.name}: one job would need ~{hms(worst_s)}, more than "
                                 f"{max_label}. Split the work into calls (array or "
-                                "pool), or have it checkpoint and exit 3 so a resubmit continues it.")
+                                f"pool), or have it checkpoint and {stop_with} so a resubmit continues it.")
         return Plan(kind="single", hrt_s=hrt, expect_s=_round_up(work_s, 60), task_s=int(work_s), notes=notes,
                     **common)
 
@@ -428,7 +430,7 @@ def make_plan(job: Job, cfg) -> Plan:
         if limit < 1:
             if longest * 60 + 900 > max_s:
                 raise SpecError(f"{job.name}: one call (~{m:g} min) can't finish within "
-                                f"{max_label}; have it checkpoint and exit 3 (kind='pool').")
+                                f"{max_label}; have it checkpoint and {stop_with} (kind='pool').")
             limit = 1
             notes.append("! each task runs one call; h_rt has less than the usual 1.5x margin")
         if chunk > limit:
@@ -459,7 +461,7 @@ def make_plan(job: Job, cfg) -> Plan:
     budget_max = (max_s - 900) / 60 - est
     if budget_max < est:
         raise SpecError(f"{job.name}: one call (up to {est:g} min) can't finish within "
-                        f"{max_label}; have it checkpoint (save, then exit 3 before $SCC_DEADLINE) "
+                        f"{max_label}; have it checkpoint (save, then {stop_with} before $SCC_DEADLINE) "
                         "and split it so each piece fits.")
     ideal = n * m / at_once
     budget = max(est, min(budget_max, math.ceil(ideal + est)))
@@ -590,7 +592,7 @@ def render(job: Job, plan: Plan, cfg, spec: str) -> tuple[str, str, str]:
         lines += [
             f"UNITS=jobs/{name}.units",
             f"BUDGET={hm(plan.budget_min)}       # H:MM of work per worker",
-            f"DEADLINE={hm(plan.deadline_min)}     # calls that checkpoint save and exit 3 by then",
+            f"DEADLINE={hm(plan.deadline_min)}     # calls that checkpoint save and stop by then",
             f'EST="run={plan.est_min:g}"',
             "",
             f'taskset -c "$CORES" python3 "$SCC_KIT/scc_pool.py" run --units "$UNITS" --device {plan.device} \\',
@@ -619,7 +621,7 @@ def render(job: Job, plan: Plan, cfg, spec: str) -> tuple[str, str, str]:
             "  taskset -c \"$CORES\" bash -c \"$cmd\" < /dev/null",
             "  rc=$?",
             "  echo \"=== exit $rc after $(( $(date +%s) - t0 )) s | $cmd\"",
-            "  if (( rc == ${SCC_RESUME_EXIT:-3} )); then stopped=1; elif (( rc != 0 )); then fail=1; fi",
+            "  if (( rc != 0 && rc == ${SCC_RESUME_EXIT:-3} )); then stopped=1; elif (( rc != 0 )); then fail=1; fi",
             "done < <(grep -vE '^[[:space:]]*(#|$)' \"$TASKS\" | sed -n \"${start},${end}p\")",
             "(( fail )) && exit 1",
             "(( stopped )) && exit \"${SCC_RESUME_EXIT:-3}\"",

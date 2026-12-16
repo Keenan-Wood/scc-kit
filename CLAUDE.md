@@ -27,7 +27,7 @@ This repo is the `scc-kit` package (the `scc` command) and the SCC Jobs VS Code 
 - `legacy/`: the old scc-vscode-kit layout, kept for reference only (git-ignored).
 
 ## Checks before calling a change done
-- `PYTHONPATH=src python -m pytest -q` in WSL. The tests that need bash, rsync or fcntl are skipped on Windows.
+- `uv run --group dev python -m pytest -q` in WSL (as CI does; plain `PYTHONPATH=src` lacks tomlkit). Delete the `uv.lock` it creates. The tests that need bash, rsync or fcntl are skipped on Windows.
 - `uvx ruff check src tests`; shellcheck and actionlint as in `.github/workflows/test.yml`.
 - `node vscode/test/model.test.js`, and the VS Code integration test after extension changes (header of `vscode/test/integration.js`; `make-project.sh` takes the project and the user-data folder, since `scc.cliPath` is a user setting).
 - Keep files LF; the version lives only in `src/scc_kit/__init__.py`.

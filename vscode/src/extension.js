@@ -151,7 +151,10 @@ async function activate(context) {
       ? `Checks passed with ${check.warnings.length} warning(s), listed below`
       : 'Checks passed: review the request below';
     qp.ignoreFocusOut = true;
-    qp.matchOnDescription = qp.matchOnDetail = true;
+    // Typing filters the list, and VS Code then moves the focus to the first match: Submit,
+    // for "s", "qsub" or the host. Keep the focus on Don't submit, and accept only an
+    // unfiltered pick, so keys pressed as the picker appears can't submit (review X2-4).
+    qp.matchOnDescription = qp.matchOnDetail = false;
     const { yes, no } = model.submitChoices(check);
     const sep = (/** @type {string} */ label) => ({ label, kind: vscode.QuickPickItemKind.Separator });
     qp.items = [
@@ -161,7 +164,13 @@ async function activate(context) {
     ];
     qp.activeItems = [no];             // Enter on a picker that appeared while typing doesn't submit
     return new Promise(resolve => {
+      qp.onDidChangeValue(() => { qp.activeItems = [no]; });
       qp.onDidAccept(() => {
+        if (qp.value !== '') {         // typed into the filter: clear it, don't act on it
+          qp.value = '';
+          qp.activeItems = [no];
+          return;
+        }
         const pick = qp.selectedItems[0];
         if (pick === yes || pick === no) { resolve(pick === yes); qp.hide(); }
       });
@@ -236,7 +245,7 @@ async function activate(context) {
 
   async function defaultDistro() {
     const { execFile } = require('child_process');
-    return new Promise(resolve => execFile('wsl.exe', ['-e', 'bash', '-c', 'echo -n "$WSL_DISTRO_NAME"'],
+    return new Promise(resolve => execFile(cli.wslExe(), ['-e', 'bash', '-c', 'echo -n "$WSL_DISTRO_NAME"'],
       { windowsHide: true, timeout: 10_000 }, (_e, out) => resolve(String(out || 'Ubuntu').trim() || 'Ubuntu')));
   }
 
@@ -263,7 +272,7 @@ async function activate(context) {
       return void vscode.window.showErrorMessage(`SCC: scc.installSource '${source}' isn't a git+https:// URL or a package name.`);
     }
     const term = process.platform === 'win32' && !(home && cli.isRemoteWsl(home))
-      ? vscode.window.createTerminal({ name: 'Install scc (WSL)', shellPath: 'wsl.exe' })
+      ? vscode.window.createTerminal({ name: 'Install scc (WSL)', shellPath: cli.wslExe() })
       : vscode.window.createTerminal({ name: 'Install scc' });
     term.show();
     term.sendText('# 1) uv (once), 2) the scc command, 3) the extension. Press Enter to run:', true);
@@ -531,15 +540,25 @@ async function activate(context) {
     async function jobLogs(job) {
       let names;
       try { names = await vscode.workspace.fs.readDirectory(file('logs')); } catch { return []; }
-      let prefix = `${job.name}.${job.id}.`;
       const tasks = job.tasks || {};
-      const files = names.filter(([n, type]) => type === vscode.FileType.File && n.endsWith('.log'));
-      // older scripts log as NAME.TASK.log, without the job ID (L9): used only if no NAME.ID.* logs
-      if (!files.some(([n]) => n.startsWith(prefix))) prefix = `${job.name}.`;
-      return files
-        .filter(([n]) => n.startsWith(prefix) && (prefix.endsWith(`${job.id}.`) || /^\d+$/.test(n.slice(prefix.length, -4))))
-        .map(([n]) => {
-          const tid = n.slice(prefix.length, -4);           // '' for the job's single log
+      const files = names.filter(([n, type]) => type === vscode.FileType.File && n.endsWith('.log')).map(([n]) => n);
+      const own = `${job.name}.${job.id}.`;
+      const picked = files.filter(n => n.startsWith(own)).map(n => ({ n, tid: n.slice(own.length, -4) }));
+      // Older scripts log as NAME.TASK.log, without the job ID (L9). That form is taken only for
+      // an array's own task IDs, from files written since it was submitted: a resubmitted job
+      // must never open an older run's NAME.OTHERID.log (review X2-1).
+      if (!picked.length && (job.ntasks || 1) > 1) {
+        for (const n of files.filter(x => x.startsWith(`${job.name}.`))) {
+          const tid = n.slice(job.name.length + 1, -4);
+          if (!/^\d+$/.test(tid) || !Object.prototype.hasOwnProperty.call(tasks, tid)) continue;
+          try {
+            const st = await vscode.workspace.fs.stat(file(`logs/${n}`));
+            if (st.mtime / 1000 >= (job.submitted || 0) - 60) picked.push({ n, tid });
+          } catch { /* gone meanwhile */ }
+        }
+      }
+      return picked
+        .map(({ n, tid }) => {                               // tid: '' for the job's single log
           const t = tasks[tid] || {};
           const failed = t.state === 'failed';
           const rank = failed ? 2 : t.state === 'stopped' ? 1 : 0;

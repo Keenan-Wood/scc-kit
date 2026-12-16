@@ -362,6 +362,11 @@ def test_hand_written_scripts_keep_exit_codes(tmp_path, script, cmds, code):
                        env={"PATH": "/usr/bin:/bin", "SGE_TASK_ID": "1", "JOB_ID": "1", "HOSTNAME": "h"})
     assert r.returncode == code, r.stdout + r.stderr
     assert r.stdout.count("=== exit ") == 2
+    # D2-2: with resuming off (0), a command that succeeds doesn't count as stopped
+    r = subprocess.run(["bash", "-c", head + body], cwd=tmp_path, capture_output=True, text=True,
+                       env={"PATH": "/usr/bin:/bin", "SGE_TASK_ID": "1", "JOB_ID": "1", "HOSTNAME": "h",
+                            "SCC_RESUME_EXIT": "0"})
+    assert r.returncode == (1 if code else 0), r.stdout + r.stderr
 
 
 @needs_linux

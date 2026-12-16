@@ -32,7 +32,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"$CLAUDE_PROJECT_DIR/src/scc_kit/data/templates/scc-guard.sh\""
+            "command": "bash \"$CLAUDE_PROJECT_DIR/src/scc_kit/data/templates/scc-guard.sh\"",
+            "timeout": 30,
+            "onFailure": "block"
           }
         ]
       }

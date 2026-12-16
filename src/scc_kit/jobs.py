@@ -65,15 +65,11 @@ try:
 except ImportError:                 # Windows Python: only the read-only commands work
     fcntl = None
 
-try:
-    from ._common import OMP_CORES as _OMP_CORES
-    from ._common import hms, hrt_seconds, in_wsl
-    from ._io import atomic_write
-except ImportError:                 # run as a plain script, next to _io.py
-    from _io import atomic_write  # type: ignore[no-redef]
-
-    from _common import OMP_CORES as _OMP_CORES  # type: ignore[no-redef]
-    from _common import hms, hrt_seconds, in_wsl  # type: ignore[no-redef]
+# Always run as part of the package (python -m scc_kit.jobs). A plain-script fallback would
+# import CPython's built-in _io, not the kit's _io.py (review R2-5).
+from ._common import OMP_CORES as _OMP_CORES
+from ._common import hms, hrt_seconds, in_wsl
+from ._io import atomic_write
 
 ROOT = Path(os.environ.get("SCC_ROOT") or os.getcwd()).resolve()
 STATE = Path(os.environ.get("SCC_JOBS_FILE", ROOT / ".scc" / "jobs.json"))
@@ -166,11 +162,25 @@ class RecordError(Exception):
     an empty record, which would forget every job)."""
 
 
+JOB_ID = re.compile(r"[0-9]+")
+
+
 def _parse_record(text):
     st = json.loads(text)
     if not isinstance(st, dict) or not isinstance(st.get("jobs", {}), dict):
         raise ValueError("not a job record (expected an object with 'jobs')")
-    st.setdefault("jobs", {})
+    jobs = st.setdefault("jobs", {})
+    # Job IDs go into commands run on the SCC login node (qacct): anything but digits is not
+    # a job this kit recorded, and is dropped before it can reach a shell (review E2-4).
+    bad = [k for k, j in jobs.items() if not JOB_ID.fullmatch(k) or not isinstance(j, dict)]
+    for k in bad:
+        del jobs[k]
+    if bad:
+        shown = ", ".join(repr(k)[:40] for k in bad[:3]) + (" ..." if len(bad) > 3 else "")
+        print(f"! the job record ({STATE.name}) has {len(bad)} entr{'y' if len(bad) == 1 else 'ies'} "
+              f"that can't be SCC jobs (job IDs are digits), ignored: {shown}", file=sys.stderr)
+    for k, j in jobs.items():
+        j["id"] = k
     return st
 
 
@@ -366,7 +376,7 @@ def count_tasks(spec):
         m = re.fullmatch(r"(\d+)(?:-(\d+)(?::(\d+))?)?", part)
         if not m:
             return 1
-        a, b, s = int(m[1]), int(m[2] or m[1]), int(m[3] or 1)
+        a, b, s = int(m[1]), int(m[2] or m[1]), max(1, int(m[3] or 1))      # a :0 step: as 1
         n += (b - a) // s + 1
     return n
 
@@ -608,7 +618,8 @@ def advice(j, u):
     early = [r for r in killed if r not in at_limit]
     if at_limit:
         out.append(f"{len(at_limit)} task(s) reached h_rt {hms(hrt)} and were stopped: raise h_rt (up to "
-                   f"limits.max_hrt), or have the work save its progress and exit 3 so a resubmit continues it.")
+                   f"limits.max_hrt), or have the work save its progress and stop "
+                   f"(exit {resume_exit() or 3}, resume_exit) so a resubmit continues it.")
     if early:
         mem = f" (peak {human_bytes(u['vmem_max'])} virtual" + (
             f" of {human_bytes(u['mem_requested'])} requested)" if u["mem_requested"] else ")")
@@ -659,6 +670,9 @@ def usage_line(u):
 
 # ---------------------------------------------------------------- subcommands
 def cmd_register(a):
+    if not JOB_ID.fullmatch(a.id):
+        print(f"✗ job ID {a.id!r}: expected digits (as qsub prints them)", file=sys.stderr)
+        return 2
     exp, src = expected_seconds(a.script, a.hrt, a.ntasks, a.tc, a.gpus)
     now = time.time()
     with state_rw() as st:
@@ -773,6 +787,7 @@ def cmd_acct(a):
 
 
 def cmd_active(a):
+    """Exit 0 with the active jobs' IDs, 1 with none; 2 when the record can't be read (main)."""
     ids = [j["id"] for j in load()["jobs"].values() if j["state"] != "finished"]
     print(" ".join(ids))
     sys.exit(0 if ids else 1)
@@ -1103,8 +1118,15 @@ def wait_until(t):
             pass
 
 
+def fetch_retry_delay(failures):
+    """Seconds before the watcher's next fetch attempt after `failures` failed ones in a row:
+    MIN_INTERVAL, doubling up to an hour (review R2-1)."""
+    return min(3600.0, MIN_INTERVAL * 2 ** max(0, failures - 1))
+
+
 def watch_loop():
     next_fetch_retry = 0
+    fetch_failures = 0
     announced = None
     rate = None
     while True:
@@ -1120,17 +1142,39 @@ def watch_loop():
             return
 
         if unfetched and now >= next_fetch_retry:       # e.g. an earlier fetch failed
+            if not ssh_open():
+                # As for polling: with no session, each fetch would be a fresh login that nobody
+                # can answer (password, Duo), and failed logins count against the account. Wait
+                # for the next session instead (review R2-1).
+                if not st.get("session_closed"):
+                    log("SCC session closed - finished job(s) "
+                        f"{' '.join(unfetched)} are fetched once you run `scc session`")
+                    with state_rw() as s:
+                        s["session_closed"] = s.get("session_closed") or time.time()
+                next_fetch_retry = now + MIN_INTERVAL
+                continue
             log(f"fetching for finished job(s) {' '.join(unfetched)}")
             ok, out = run("SCC_WATCH_FETCH_CMD", [sys.executable, "-m", "scc_kit", "fetch"])
             show(out)
             if ok:
+                fetch_failures = 0
                 with state_rw() as s:
                     for jid in unfetched:
-                        s["jobs"][jid]["fetched_at"] = time.time()
+                        if jid in s["jobs"]:
+                            s["jobs"][jid]["fetched_at"] = time.time()
+                    s["session_closed"] = None
+                    s.pop("fetch_failed_at", None)
+                    s.pop("fetch_error", None)
                 log("fetched")
             else:
-                log("fetch failed; will retry")
-                next_fetch_retry = now + MIN_INTERVAL
+                fetch_failures += 1
+                wait = fetch_retry_delay(fetch_failures)
+                log(f"fetch failed; will retry in {wait / 60:.0f} min")
+                next_fetch_retry = now + wait
+                lines = [ln for ln in (out or "").splitlines() if ln.strip()]
+                with state_rw() as s:        # for the status bar: fetches are failing (X2-8)
+                    s["fetch_failed_at"] = time.time()
+                    s["fetch_error"] = lines[-1][:300] if lines else "fetch failed"
             continue
 
         due, why = next_poll(st, now)
@@ -1222,7 +1266,9 @@ def main(argv=None):
         return run(a) or 0
     except RecordError as e:
         print(f"✗ {e}", file=sys.stderr)
-        return 1
+        # `active` says 1 for "no active jobs": an unreadable record must not look like that,
+        # or a submit goes ahead and its job is never tracked (review D2-1)
+        return 2 if a.cmd == "active" else 1
 
 
 if __name__ == "__main__":

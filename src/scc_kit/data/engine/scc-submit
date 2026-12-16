@@ -59,16 +59,18 @@ fetch_dirs() { # FETCH_DIRS as an array, without glob expansion
 }
 
 fetch() { # copy FETCH_DIRS back; fails if any rsync fails (a folder not on the SCC yet is empty)
-  local rc=0 d err
+  local rc=0 d err st
   remote_dir_ok; fetch_dirs
   for d in "${FETCH[@]}"; do
     mkdir -p -- "$d"
-    if ! err=$(rsync -azs "$SCC_HOST:$REMOTE_DIR/$d/" "$d/" 2>&1); then
-      if [[ $err == *"$d"*"No such file or directory"* ]]; then
-        echo " (no $d/ on the SCC yet: nothing to fetch)"
-      else
-        printf '%s\n' "$err" >&2; warn "nothing fetched from $d/"; rc=1
-      fi
+    st=0; err=$(rsync -azs "$SCC_HOST:$REMOTE_DIR/$d/" "$d/" 2>&1) || st=$?
+    if (( st == 0 )); then continue; fi
+    if (( st == 24 )); then          # files vanished while copying (a running pool's claims)
+      echo " ($d/: some files changed on the SCC while copying; the rest came back)"
+    elif [[ $err == *"change_dir \"$REMOTE_DIR/$d"*"\" failed: No such file or directory"* ]]; then
+      echo " (no $d/ on the SCC yet: nothing to fetch)"
+    else
+      printf '%s\n' "$err" >&2; warn "nothing fetched from $d/ (rsync exit $st)"; rc=1
     fi
   done
   return $rc
@@ -103,21 +105,39 @@ refresh_cluster() { # force|stale: your quota rules and GPU totals, reduced on t
 }
 
 queue_check() { # qstat; update the job record; record qacct and fetch for jobs that left
-  # Does not change the polling loop's schedule.
+  # Does not change the polling loop's schedule. Returns 1 (with the reason printed) when a
+  # step fails; every step is checked here, as set -e doesn't apply when a caller uses ||.
   local out finished acct
-  out=$(ssh "${SSH_OPTS[@]}" "$SCC_HOST" 'qstat -u $USER') || die "qstat failed; job record not updated"
-  [[ -n $out ]] && echo "$out" || echo "(no jobs in the queue)"
-  finished=$(printf '%s\n' "$out" | "${JOBS[@]}" update)
-  if [[ -n $finished ]]; then
-    echo "finished: $finished, recording task results (qacct) and fetching"
-    # one ssh call for all finished jobs; ids are digits from scc_jobs.py update
-    if acct=$(ssh "${SSH_OPTS[@]}" "$SCC_HOST" "for j in $finished; do echo \"### \$j\"; qacct -j \$j 2>&1; done; true"); then
-      printf '%s\n' "$acct" | "${JOBS[@]}" acct || warn "couldn't record qacct output"
-    else
-      warn "qacct failed; per-task results not recorded"
-    fi
-    fetch && "${JOBS[@]}" mark-fetched --ids $finished
+  out=$(ssh "${SSH_OPTS[@]}" "$SCC_HOST" 'qstat -u $USER') \
+    || { echo "✗ qstat failed; job record not updated" >&2; return 1; }
+  if [[ -n $out ]]; then echo "$out"; else echo "(no jobs in the queue)"; fi
+  finished=$(printf '%s\n' "$out" | "${JOBS[@]}" update) \
+    || { echo "✗ couldn't update the job record (.scc/jobs.json)" >&2; return 1; }
+  [[ -n $finished ]] || return 0
+  # the IDs go into a command line on the login node: digits only (review E2-4)
+  [[ $finished =~ ^[0-9]+( [0-9]+)*$ ]] \
+    || { echo "✗ unexpected job IDs from the job record ('$finished'): nothing sent to the SCC" >&2; return 1; }
+  echo "finished: $finished, recording task results (qacct) and fetching"
+  # one ssh call for all finished jobs
+  if acct=$(ssh "${SSH_OPTS[@]}" "$SCC_HOST" "for j in $finished; do echo \"### \$j\"; qacct -j \$j 2>&1; done; true"); then
+    printf '%s\n' "$acct" | "${JOBS[@]}" acct || warn "couldn't record qacct output"
+  else
+    warn "qacct failed; per-task results not recorded"
   fi
+  fetch || return 1
+  # shellcheck disable=SC2086  # IDs checked above: one word each
+  "${JOBS[@]}" mark-fetched --ids $finished
+}
+
+record_ok() { # the job record must be readable before a submit: else the job runs untracked
+  local rc=0
+  "${JOBS[@]}" active > /dev/null 2>&1 || rc=$?
+  (( rc != 2 )) || die "the job record (.scc/jobs.json) can't be read (scc status says why): fix or move it first, or this job would run untracked; job not submitted"
+}
+
+track_build() { # BUILD_ID SUMMARY: track a just-submitted env build job (its log comes back to logs/)
+  "${JOBS[@]}" register --id "$1" --name "scc_env_$ENV_KEY" --script "" --hrt "$ENV_BUILD_HRT" \
+    --slots "$ENV_BUILD_CORES" --summary "$2" || warn "couldn't track the env build job $1"
 }
 
 cancel() { # qdel one tracked, active job of this project; then record and fetch it
@@ -152,13 +172,15 @@ case "${1:-}" in
       echo "SCC session open"
     fi
     # Catch up at once (e.g. after sleep): refresh the record, fetch what finished, and
-    # make sure the watcher runs again for the jobs still active.
+    # make sure the watcher runs again for the jobs still active. A failed step (a fetch
+    # blocked by an open file, say) doesn't stop the rest (review E2-6).
+    rc=0
     if "${JOBS[@]}" active >/dev/null; then
-      queue_check
-      if "${JOBS[@]}" active >/dev/null; then "${JOBS[@]}" start; fi
+      queue_check || { rc=1; warn "couldn't catch up on the queue (above); the watcher tries again"; }
+      if "${JOBS[@]}" active >/dev/null; then "${JOBS[@]}" start || rc=1; fi
     fi
     refresh_cluster stale > /dev/null      # at most once a day
-    exit;;
+    exit "$rc";;
   --cluster)
     scc_session_ok
     refresh_cluster force
@@ -178,10 +200,14 @@ case "${1:-}" in
     # go to .scc/submit-check.json, which the extension shows in its confirmation picker;
     # on Submit it runs step 2 (--yes).
     shift; mkdir -p .scc; rm -f .scc/submit-check.json
+    record_ok
+    # the digest of what is checked, taken before the check: an edit made while it runs
+    # then doesn't match at --yes (review E2-13)
+    digest=$(job_digest "${1:-}")
     tmp=$(mktemp)
     set +e; bash "$SCC_ENGINE/scc-preview" "${1:-}" 2>&1 | tee "$tmp"; rc=${PIPESTATUS[0]}; set -e
     if (( rc == 0 )); then
-      "$SCC_PY" - "${1:-}" "$tmp" .scc/submit-check.json "$(job_digest "${1:-}")" <<'PY'
+      "$SCC_PY" - "${1:-}" "$tmp" .scc/submit-check.json "$digest" <<'PY'
 import json, os, sys, time
 script, out, dst, digest = sys.argv[1:5]
 keep = (" SUMMARY", " project", " array", " single job", " GPUs", " expected", " upload set",
@@ -207,15 +233,41 @@ esac
 yes=0
 if [[ ${1:-} == --yes ]]; then yes=1; shift; fi   # confirmed already (VS Code picker)
 remote_dir_ok                       # before anything reaches the SCC
-if (( yes )) && [[ -f .scc/submit-check.json ]]; then
-  # what was confirmed is what goes: a script (or its tasks file) edited while the picker was
-  # open must be checked again
-  checked=$("$SCC_PY" -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("script",""), d.get("digest",""))' \
-            .scc/submit-check.json 2>/dev/null || true)
-  if [[ ${checked% *} == "${1//\\//}" && -n ${checked#* } && ${checked#* } != "$(job_digest "${1:-}")" ]]; then
-    die "${1:-} changed after it was checked: check it again (SCC: Submit Job Script); job not submitted"
-  fi
+if (( yes )); then
+  # --yes is step 2 of a checked submit: it goes only with a fresh check (--precheck) of this
+  # same script, unchanged since. So a tasks.json entry or a typed --yes can't skip the check
+  # and the confirmation (review X2-14), and paths with spaces compare right (E2-13).
+  verdict=$("$SCC_PY" - .scc/submit-check.json "${1//\\//}" "$(job_digest "${1:-}")" \
+            "${SCC_CHECK_MAX_AGE:-900}" <<'PY'
+import json, sys, time
+path, script, digest, max_age = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4])
+try:
+    with open(path, encoding="utf-8") as f:
+        d = json.load(f)
+except (OSError, ValueError):
+    print("missing")
+    sys.exit()
+if not isinstance(d, dict):
+    print("missing")
+elif d.get("script") != script:
+    print("other " + str(d.get("script", "")))
+elif not digest or d.get("digest") != digest:
+    print("changed")
+elif not isinstance(d.get("at"), (int, float)) or time.time() - d["at"] > max_age:
+    print("stale")
+else:
+    print("ok")
+PY
+  )
+  case $verdict in
+    ok) ;;
+    changed) die "${1:-} changed after it was checked: check it again (SCC: Submit Job Script); job not submitted";;
+    other\ *) die "the last check was of ${verdict#other }, not ${1:-}: check ${1:-} first (scc submit without --yes asks you itself); job not submitted";;
+    stale) die "the check of ${1:-} is too old to confirm: check it again; job not submitted";;
+    *) die "--yes needs a check of ${1:-} first (scc submit without --yes checks and asks you); job not submitted";;
+  esac
 fi
+record_ok                           # an unreadable record would leave the job untracked (D2-1)
 prepare_job "${1:-}"                # dies on errors; shows the upload set
 if active=$("${JOBS[@]}" active 2>/dev/null) && [[ -n $active ]]; then
   # remote_dir is one mirror: tasks that haven't started yet run whatever is there when they do
@@ -264,9 +316,18 @@ fi
 # NAME=value pairs of plain path characters only (no shell or -v syntax: , is the separator)
 [[ $qsub_vars =~ ^[A-Za-z0-9_=/.+,:-]+$ ]] \
   || die "unexpected characters in the job's settings ('$qsub_vars'); job not submitted"
-out=$(ssh "${SSH_OPTS[@]}" "$SCC_HOST" "cd $(printf %q "$REMOTE_DIR") && mkdir -p logs && qsub $hold -v $(printf %q "$qsub_vars") $(printf %q "$script")")
-echo "$out"
 rm -f .scc/submit-check.json         # a confirmation is used once
+st=0
+out=$(ssh "${SSH_OPTS[@]}" "$SCC_HOST" "cd $(printf %q "$REMOTE_DIR") && mkdir -p logs && qsub $hold -v $(printf %q "$qsub_vars") $(printf %q "$script")" 2>&1) \
+  || st=$?
+echo "$out"
+if (( st != 0 )); then               # e.g. a wrong project or an unknown resource (review E2-18)
+  if [[ $build_new == new ]]; then
+    track_build "$build_id" "Python env build from uv.lock (needs compiling); the job that needed it wasn't submitted"
+    "${JOBS[@]}" start > /dev/null || true
+  fi
+  die "qsub failed (exit $st, its message above); job not submitted"
+fi
 mkdir -p .scc
 ver=$(git rev-parse --short HEAD 2>/dev/null || echo nogit)
 echo "$(date '+%F %T')  $script  $ver  $out" >> .scc/submissions.log
@@ -277,10 +338,8 @@ if [[ $out =~ Your\ job(-array)?\ ([0-9]+)[^\ ]*\ \(\"([^\"]*)\"\) ]]; then
     --script "$script" --hrt "$hrt" --ntasks "$ntasks" --tc "${tc:-1}" \
     --tasks "${t:-}" --slots "$slots" --gpus "${gpus:-0}" \
     || warn "job submitted, but local tracking failed"
-  if [[ $build_new == new ]]; then     # track the env build job too (its log comes back to logs/)
-    "${JOBS[@]}" register --id "$build_id" --name "scc_env_$ENV_KEY" --script "" --hrt "$ENV_BUILD_HRT" \
-      --slots "$ENV_BUILD_CORES" --summary "Python env build from uv.lock (needs compiling); job ${BASH_REMATCH[2]} waits for it" \
-      || warn "couldn't track the env build job $build_id"
+  if [[ $build_new == new ]]; then     # track the env build job too
+    track_build "$build_id" "Python env build from uv.lock (needs compiling); job ${BASH_REMATCH[2]} waits for it"
   fi
   "${JOBS[@]}" start || warn "job submitted, but the watcher didn't start"
 else

@@ -430,6 +430,32 @@ def dump_json(obj: dict) -> str:
 # For a remote_dir under /restricted/ (Confidential data): job outputs and logs may hold it, so
 # Claude Code may not read them (review S-7). A guard rail: Bash could still print them.
 RESTRICTED_DENY = ["Read(./results/**)", "Read(./logs/**)"]
+# Rules earlier versions wrote that are replaced: Write() rules never match (Edit() covers the
+# Write tool), and paths are now written from the project root (/scc.toml)
+RETIRED_RULES = {"Edit(scc.toml)", "Write(scc.toml)"}
+
+
+def upgrade_guard_entry(pre: list, entry: dict) -> int:
+    """Bring the kit's guard hook in PreToolUse entries up to the template's (timeout,
+    onFailure); add the entry when there is none. Returns the number of changes."""
+    want = entry["hooks"][0]
+    found = changed = 0
+    for e in pre:
+        if not isinstance(e, dict) or not isinstance(e.get("hooks"), list):
+            continue
+        for k, h in enumerate(e["hooks"]):
+            if isinstance(h, dict) and GUARD in str(h.get("command", "")):
+                found += 1
+                if h != want:
+                    e["hooks"][k] = dict(want)
+                    changed += 1
+                if len(e["hooks"]) == 1 and e.get("matcher") != entry["matcher"]:
+                    e["matcher"] = entry["matcher"]
+                    changed += 1
+    if not found:
+        pre.append(json.loads(json.dumps(entry)))
+        changed += 1
+    return changed
 
 
 def write_settings(root: Path, restricted: bool = False) -> None:
@@ -455,7 +481,7 @@ def write_settings(root: Path, restricted: bool = False) -> None:
         cur = perms.get(key)
         if isinstance(cur, list):
             # old kit rules, and rules that are now asked or denied (scc new/preview were allowed)
-            keep = [r for r in cur if not (isinstance(r, str) and (OLD_RULE.search(r)
+            keep = [r for r in cur if not (isinstance(r, str) and (OLD_RULE.search(r) or r in RETIRED_RULES
                                                                     or (key == "allow" and r in moved)
                                                                     or (key == "deny" and r in lifted)))]
             removed += len(cur) - len(keep)
@@ -466,12 +492,11 @@ def write_settings(root: Path, restricted: bool = False) -> None:
             if r not in cur:
                 cur.append(r)
                 added += 1
-    # the guard hook: one PreToolUse entry running .claude/hooks/scc-guard.sh
+    # the guard hook: one PreToolUse entry running .claude/hooks/scc-guard.sh, kept in step
+    # with the template (an older entry lacks "onFailure": "block"; review C2-6)
     hooks = tgt.setdefault("hooks", {})
     pre = hooks.setdefault("PreToolUse", [])
-    if not any(GUARD in json.dumps(e) for e in pre if isinstance(e, dict)):
-        pre.extend(src["hooks"]["PreToolUse"])
-        added += 1
+    added += upgrade_guard_entry(pre, src["hooks"]["PreToolUse"][0])
     if not (added or removed):
         note(rel, "unchanged")
         return

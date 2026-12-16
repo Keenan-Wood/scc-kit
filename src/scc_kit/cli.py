@@ -379,7 +379,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         a = ap.parse_args(argv)
         extra = []
-    if a.cmd is None or getattr(a, "help", False) and a.cmd is None:
+    if a.cmd is None:
         print(USAGE)
         return 0
     try:

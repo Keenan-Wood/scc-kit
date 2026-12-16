@@ -237,3 +237,34 @@ def test_old_jobs_are_archived(proj, env):
     assert set(json.loads(state.read_text())["jobs"]) == {"2"}
     archived = [json.loads(ln) for ln in (proj / ".scc" / "jobs-archive.jsonl").read_text().splitlines()]
     assert [j["id"] for j in archived] == ["1"]
+
+
+@needs_linux
+def test_watcher_doesnt_fetch_with_the_session_closed(proj, env):
+    """R2-1: the fetch-retry path made a fresh (non-interactive) login every 5 minutes while
+    the session was closed; now it waits for the session, as polling does, and backs off."""
+    from scc_kit import jobs
+    assert [jobs.fetch_retry_delay(n) for n in (1, 2, 3, 10)] == [300, 600, 1200, 3600]
+    assert jobs_py(proj, env, "register", "--id", "5", "--name", "x", "--script", "",
+                   "--hrt", "1:00:00").returncode == 0
+    assert jobs_py(proj, env, "update", input="").stdout.strip() == "5"        # finished, not fetched
+    marker = proj / "fetched.marker"
+    # every command the watcher could run is a stand-in: nothing here may reach ssh
+    hooks = {"SCC_TESTING": "1", "SCC_WATCH_TICK": "0.2", "SCC_WATCH_FETCH_CMD": f"touch {marker}",
+             "SCC_WATCH_QUEUE_CMD": "false"}
+    e = {**env, "SCC_ROOT": str(proj), **hooks, "SCC_WATCH_SSH_CHECK_CMD": "false"}
+    p = subprocess.Popen([sys.executable, "-m", "scc_kit.jobs", "watch"], cwd=proj, env=e,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        time.sleep(3)
+    finally:
+        p.kill()
+        out = p.communicate()[0]
+    assert not marker.exists(), out
+    assert "fetched once you run `scc session`" in out, out
+    assert json.loads((proj / ".scc" / "jobs.json").read_text())["session_closed"]
+    # with the session open, it fetches, and then has nothing left to do
+    r = jobs_py(proj, env, "watch", extra={**hooks, "SCC_WATCH_SSH_CHECK_CMD": "true"})
+    assert marker.exists() and "no jobs left to track" in r.stdout, r.stdout + r.stderr
+    st = json.loads((proj / ".scc" / "jobs.json").read_text())
+    assert st["jobs"]["5"]["fetched_at"] and not st["session_closed"]

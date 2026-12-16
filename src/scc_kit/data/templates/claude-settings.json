@@ -13,8 +13,10 @@
     "ask": [
       "Bash(scc preview:*)",
       "Bash(scc new:*)",
-      "Edit(scc.toml)",
-      "Write(scc.toml)"
+      "Edit(/scc.toml)",
+      "Edit(/.sccignore)",
+      "Edit(/.scc/**)",
+      "Edit(/.claude/**)"
     ],
     "deny": [
       "Bash(ssh:*)",
@@ -41,7 +43,11 @@
       "Bash(python -m scc_kit:*)",
       "Bash(uvx scc-kit:*)",
       "Bash(uvx --from scc-kit:*)",
-      "Bash(uv tool run scc-kit:*)"
+      "Bash(uv tool run scc-kit:*)",
+      "Bash(uv run scc:*)",
+      "Bash(uv run -m scc_kit:*)",
+      "Bash(uv run python -m scc_kit:*)",
+      "Bash(uv run python3 -m scc_kit:*)"
     ]
   },
   "hooks": {
@@ -51,7 +57,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/scc-guard.sh\""
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/scc-guard.sh\"",
+            "timeout": 30,
+            "onFailure": "block"
           }
         ]
       }

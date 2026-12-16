@@ -84,6 +84,9 @@ def test_resume_status_follows_the_setting(tmp_path):
     assert r.returncode == 3, r.stdout + r.stderr
     r = runner(tmp_path, "pkg.mod:stop", "{}", env={**base, "SCC_RESUME_EXIT": "4"})
     assert r.returncode == 4 and "stopped early" in r.stdout
+    # D2-2: 0 means resuming is off: stopping early is then a failure, not "resubmit"
+    r = runner(tmp_path, "pkg.mod:stop", "{}", env={**base, "SCC_RESUME_EXIT": "0"})
+    assert r.returncode == 1 and "resuming is off" in r.stdout and "resubmit to continue" not in r.stdout
 
 
 def test_systemexit_message_is_printed(tmp_path):

@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.1.1
+
+Fixes from the second code review: the High findings, a guard that fails closed, and small fixes.
+
+- **Projects with many files can be checked and submitted.** With more than about 900 files, `scc preview` and `scc submit` stopped after listing the largest files (exit 141, no message): a `sort | head` pipeline died of SIGPIPE under `pipefail`.
+- **Python env builds that failed.**
+  - When the failed build job was deleted (`qdel`, `scc cancel`, cleaned up), every later submit with that lockfile failed with "python env setup failed"; it now builds again.
+  - When the retry failed too (offline login node, a rejected `qsub`), the failed build job and the jobs waiting on it were forgotten; the next submit now still retires it and moves them.
+  - A rejected build job submission shows qsub's message.
+- **Job IDs are digits only.** An entry in `.scc/jobs.json` whose key isn't a job ID could have run a command on the SCC login node at the next poll; such entries are dropped, `register` refuses them, and the engine checks the IDs before any remote command.
+- **Submitting.**
+  - An unreadable job record stops a submit (and the VS Code check) before anything is uploaded, instead of submitting a job that can't be tracked.
+  - `scc submit --yes` goes only with a fresh check of the same, unchanged script (`--precheck`, as VS Code runs it): a tasks.json `submit` entry can no longer skip the check and the confirmation. Paths with spaces compare correctly.
+  - A failing `qsub` says so ("qsub failed …; job not submitted"); an env build job submitted for it stays tracked.
+- **Fetching.**
+  - `scc session` carries on after a failed fetch and restarts the watcher for the jobs still running.
+  - Files that vanish while copying (a running pool's claims) no longer make a fetch count as failed.
+  - The watcher doesn't retry fetches while the SSH session is closed (each try would have been a login attempt nobody can answer); it waits for `scc session`, and backs off up to an hour after failures.
+- **Credentials.** Credential files are kept back in any folder (`app/.streamlit/secrets.toml`, `sub/.config/gcloud/…`), and the list adds `.npmrc`, `.yarnrc.yml`, `pip.conf`, `.pip/`, `.condarc`, `.databrickscfg`, `.azure/`, `.terraformrc`, `*.tfvars`, `.cache/huggingface/`, `.htpasswd` and `*.env`.
+- **Claude Code guard.**
+  - Line continuations (`scc \⏎ submit`), comments with an apostrophe (`# Let's …`), uv's own options (`uv --project p run scc …`, `uv run -m scc_kit`), wrapper options with values (`env -u X ssh`), shells reading a here-document and `(( a << b ))` no longer get past it.
+  - When it can't tell (a command name made at run time, a command string for `watch`, `tmux`, `cmd.exe` or `powershell`, an unclosed quote, such a name as a bare argument), it asks you instead of allowing.
+  - It fails closed: unreadable input is blocked, and `scc init` registers it with `"onFailure": "block"` and a 30 s timeout (Claude Code 2.1.295 or later), upgrading the entry in existing projects.
+  - Long commands (here-documents of tens of KB) are checked in well under a second instead of a minute.
+  - `scc init`, `scc extension` and `scc config set` get their own reason; messages point to the skill, not the removed `.claude/scc.md`.
+  - New ask rules: edits to `.scc/`, `.claude/` and `.sccignore`; `Edit(/scc.toml)` replaces the `Write(scc.toml)` rule, which never matched. `uv run scc` and `uv run -m scc_kit` are denied.
+- **VS Code extension.**
+  - **Open log** no longer opens an older run's log for a resubmitted job.
+  - `scc.cliPath` and `scc.installSource` now apply in WSL windows too (application scope).
+  - `wsl.exe` is started by its full path, never from the project folder.
+  - Typing while the submit picker appears can't select **Submit**.
+  - Ctrl+Alt+S is limited to a folder named exactly `jobs`.
+- **Smaller fixes.**
+  - `resume_exit` accepts only 0 (off) or 3–125; with 0, `Stop()` is a failure, and the generated loops don't count successes as stopped.
+  - `host` must be an SSH alias (never an ssh option).
+  - `-t 1-10:0` no longer divides by zero in the job record.
+  - The skill no longer suggests `gpu_type` in specs (hand-written scripts only).
+  - CI actions run on Node 24 (checkout 7, setup-node 7, setup-uv 10, action-gh-release 3).
+
 ## 1.1.0
 
 The rest of the code review's fixes, and a Claude Code skill for writing jobs.

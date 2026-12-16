@@ -230,6 +230,46 @@ def test_failed_build_holds_then_retries(envproj):
     assert not (p / ".envs" / f".failed-{key}").exists()
 
 
+def failed_build(p, env):
+    """A lockfile whose build job 4242 failed: .failed-<key> holds its ID. Returns the key."""
+    _, last = run_env(p, env, ENV_PLAN="job")
+    key = Path(last.split()[3]).name
+    (p / ".envs" / f".building-{key}").unlink()
+    (p / ".envs" / f".failed-{key}").write_text("4242\n")
+    return key
+
+
+@needs_linux
+@needs_uv
+def test_a_failed_build_that_is_gone_doesnt_block_its_lockfile(envproj):
+    """E2-2: the failed build job was qdel'd (or cleaned up): qstat -j fails, and the retry
+    must still go ahead, every time, instead of aborting with no message."""
+    p, env = envproj
+    key = failed_build(p, env)
+    r, last = run_env(p, env, ENV_PLAN="job", STUB_QSTAT_RC="1", STUB_QSUB_ID="4343")
+    assert r.returncode == 0 and last.split()[:3] == ["HOLD", "4343", "new"], r.stderr
+    assert "qdel 4242" in calls(p) and not (p / ".envs" / f".failed-{key}").exists()
+
+
+@needs_linux
+@needs_uv
+def test_a_failed_retry_keeps_the_failed_build_on_record(envproj):
+    """E2-3: when the retry fails too, the next submit still retires the failed build job and
+    moves the jobs waiting on it, instead of forgetting them."""
+    p, env = envproj
+    key = failed_build(p, env)
+    waiting = {"STUB_QSTAT_RC": "0", "STUB_QSTAT_OUT": "job_number: 4242\\njid_successor_list: 5001,5002\\n"}
+    r, last = run_env(p, env, ENV_PLAN="job", STUB_QSUB_ID="Unable to run job: denied", **waiting)
+    assert r.returncode == 1 and "qsub said: Unable to run job: denied" in r.stderr, r.stderr
+    assert (p / ".envs" / f".failed-{key}").read_text().strip() == "4242"
+    assert "qdel 4242" not in calls(p)
+    r, last = run_env(p, env, ENV_PLAN="job", STUB_QSUB_ID="4343", **waiting)
+    c = calls(p)
+    assert last.split()[:3] == ["HOLD", "4343", "new"], r.stderr
+    assert c.index("qalter -hold_jid 4343 5001,5002") < c.index("qdel 4242"), c
+    assert not (p / ".envs" / f".failed-{key}").exists()
+
+
 @needs_linux
 @needs_uv
 def test_a_build_is_dead_only_when_the_scheduler_says_so(envproj):

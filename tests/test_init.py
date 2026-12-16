@@ -43,6 +43,26 @@ def test_settings_from_an_older_kit_are_moved_to_ask(proj, scc):
     assert cmds == ["mine.sh", 'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/scc-guard.sh"']
 
 
+def test_guard_entry_and_rules_from_1_1_0_are_upgraded(proj, scc):
+    """C2-6: a 1.1.0 guard entry lacks onFailure/timeout, so a guard that fails lets the command
+    run; C2-15: Write() rules never match; C2-19: the files that steer the SCC are asked about."""
+    p = proj / ".claude" / "settings.json"
+    s = json.loads(p.read_text())
+    guard = {"type": "command", "command": 'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/scc-guard.sh"'}
+    s["hooks"]["PreToolUse"] = [{"matcher": "Bash", "hooks": [guard]}]
+    s["permissions"]["ask"] = ["Bash(scc preview:*)", "Bash(scc new:*)", "Edit(scc.toml)", "Write(scc.toml)"]
+    p.write_text(json.dumps(s))
+    r = scc(proj, "init", "--yes", "--extension", "no")
+    s = json.loads(p.read_text())
+    [entry] = s["hooks"]["PreToolUse"]
+    assert entry["hooks"] == [{**guard, "timeout": 30, "onFailure": "block"}], r.stdout
+    ask = s["permissions"]["ask"]
+    assert "Write(scc.toml)" not in ask and "Edit(scc.toml)" not in ask
+    assert {"Edit(/scc.toml)", "Edit(/.scc/**)", "Edit(/.claude/**)", "Edit(/.sccignore)"} <= set(ask)
+    assert "Bash(uv run -m scc_kit:*)" in s["permissions"]["deny"]
+    assert "0 change(s)" in scc(proj, "init", "--yes", "--extension", "no").stdout
+
+
 def test_rerun_is_unchanged(proj, scc):
     r = scc(proj, "init", "--yes", "--extension", "no")
     assert "0 change(s)" in r.stdout, r.stdout

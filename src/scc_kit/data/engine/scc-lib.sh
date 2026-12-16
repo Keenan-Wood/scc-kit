@@ -47,15 +47,16 @@ local_envs() { # project-relative dirs holding a venv (pyvenv.cfg) or conda env 
 # (they only work on the machine that built them; jobs get theirs from scc-env), and
 # SECRET_EXCLUDES: credentials and keys have no business on a shared cluster.
 # EXCLUDES = BASE_EXCLUDES + the project's .sccignore.
-# Lower case; matched in any case (a Windows drive doesn't tell .ENV from .env). A pattern
-# with an inner / (.config/gcloud/) is a path from the project root.
+# Lower case; matched in any case (a Windows drive doesn't tell .ENV from .env), and at any
+# depth: a pattern with an inner / (.config/gcloud/) matches that path below any folder.
 SECRETS=(
-  .env '.env.*' .envrc .netrc _netrc .git-credentials .pypirc .pgpass .my.cnf .s3cfg .boto
-  rclone.conf .vault-token kaggle.json credentials.json 'client_secret*.json' token.json
+  .env '.env.*' '*.env' .envrc .netrc _netrc .git-credentials .pypirc .pgpass .my.cnf .s3cfg
+  .boto rclone.conf .vault-token kaggle.json credentials.json 'client_secret*.json' token.json
   token.pickle 'service-account*.json' .renviron .rhistory .bash_history .python_history
-  .psql_history '*.tfstate' '*.tfstate.*'
-  .ssh/ .aws/ .gnupg/ .docker/ .kube/ .kaggle/ .huggingface/ .secrets/ .terraform/
-  .config/gcloud/ .config/gh/ .streamlit/secrets.toml
+  .psql_history '*.tfstate' '*.tfstate.*' '*.tfvars' .terraformrc .npmrc .yarnrc.yml pip.conf
+  .condarc .databrickscfg .htpasswd
+  .ssh/ .aws/ .azure/ .gnupg/ .docker/ .kube/ .kaggle/ .huggingface/ .secrets/ .terraform/ .pip/
+  .config/gcloud/ .config/gh/ .cache/huggingface/ .streamlit/secrets.toml
   '*.pem' '*.key' '*.p12' '*.pfx' '*.ppk' '*.kdbx' '*.jks' '*.keystore' '*.ovpn' '*.gpg'
   'id_rsa*' 'id_dsa*' 'id_ecdsa*' 'id_ed25519*'
 )
@@ -88,10 +89,9 @@ build_excludes() {
   BASE_EXCLUDES=(--exclude .git/ --exclude .venv/ --exclude __pycache__/ --exclude node_modules/
                  --exclude .claude/ --exclude .vscode/ --exclude .scc/ --exclude /.envs/
                  --exclude /.scc-kit/ --exclude '*.vsix')
-  for d in "${SECRETS[@]}"; do
-    if [[ ${d%/} == */* ]]; then BASE_EXCLUDES+=(--exclude "/$(any_case "$d")")    # a path from the root
-    else BASE_EXCLUDES+=(--exclude "$(any_case "$d")"); fi
-  done
+  # not anchored with a leading /: rsync then matches the pattern at the end of any path, so
+  # app/.streamlit/secrets.toml is kept back too (review E2-11)
+  for d in "${SECRETS[@]}"; do BASE_EXCLUDES+=(--exclude "$(any_case "$d")"); done
   # only the top-level folders: src/pkg/results/ is code and is uploaded (review E-4)
   for d in $FETCH_DIRS; do BASE_EXCLUDES+=(--exclude "/$d/"); done
   mapfile -t ENVS < <(local_envs)
@@ -123,12 +123,14 @@ code_matches() { # ERE FILE: does a line that isn't a comment match?
 
 check_task_lines() { # an array of TASKS with CHUNK covers every command (review E-11)
   local tasks chunk n need
-  tasks=$(sed -nE "s/^TASKS=[\"']?([^\"' #]+).*/\\1/p" "$script" | head -1)
+  # awk 'NR == 1', not head -1: head exits early, and under pipefail the writer's SIGPIPE
+  # would fail the pipeline (review E2-1)
+  tasks=$(sed -nE "s/^TASKS=[\"']?([^\"' #]+).*/\\1/p" "$script" | awk 'NR == 1')
   [[ -n $tasks ]] || return 0
   if [[ ! -f $tasks ]]; then echo "✗ TASKS=$tasks: not found"; errs=1; return 0; fi
   n=$(grep -cvE '^[[:space:]]*(#|$)' "$tasks" || true)
   (( n > 0 )) || { echo "✗ $tasks has no commands"; errs=1; return 0; }
-  chunk=$(sed -nE 's/^CHUNK=([0-9]+).*/\1/p' "$script" | head -1)
+  chunk=$(sed -nE 's/^CHUNK=([0-9]+).*/\1/p' "$script" | awk 'NR == 1')
   [[ -n $t && $chunk =~ ^[1-9][0-9]*$ && $t =~ ^1-([0-9]+)$ ]] || return 0
   need=$(( (n + chunk - 1) / chunk ))
   if (( ntasks < need )); then
@@ -196,14 +198,17 @@ upload_preview() { # what submit would upload: local rsync dry run, no SCC conta
   rsync -an --out-format='%l %n' "${EXCLUDES[@]}" ./ "$tmp/set/" > "$tmp/all.txt" 2> "$tmp/err.txt" || rc=$?
   grep -v '/$' "$tmp/all.txt" > "$tmp/set.txt" || true
   if (( rc != 0 && rc != 24 )); then                  # 24: files vanished meanwhile (harmless)
-    sed 's/^/   /' "$tmp/err.txt" | head -5
+    head -5 "$tmp/err.txt" | sed 's/^/   /'
     rm -rf "$tmp"
     die "rsync couldn't work out the upload set (exit $rc; e.g. a bad .sccignore line): job not submitted"
   fi
   n=$(wc -l < "$tmp/set.txt")
   bytes=$(awk '{ s += $1 } END { printf "%.0f", s }' "$tmp/set.txt")
   echo " upload set: $n files, $(human "$bytes")$([[ -f .sccignore ]] || echo '   (no .sccignore)')  (rsync sends only changes)"
-  sort -rn "$tmp/set.txt" | head -5 | while read -r sz name; do
+  # sorted into a file first: `sort | head -5` dies of SIGPIPE under pipefail once the list
+  # outgrows the pipe buffer (about 900 files; review E2-1)
+  sort -rn -o "$tmp/sorted.txt" "$tmp/set.txt"
+  head -5 "$tmp/sorted.txt" | while read -r sz name; do
     printf '   %9s  %s\n' "$(human "$sz")" "$name"
   done
   cut -d' ' -f2- "$tmp/set.txt" > "$tmp/names.txt"

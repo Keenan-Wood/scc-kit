@@ -15,10 +15,17 @@
  */
 const vscode = require('vscode');
 const cp = require('child_process');
+const path = require('path');
 
 /** @param {vscode.WorkspaceFolder} folder */
 function isRemoteWsl(folder) {
   return folder.uri.scheme === 'vscode-remote' && /^wsl\+/.test(folder.uri.authority);
+}
+
+/** wsl.exe by its full path: Windows looks for a bare name in the working folder before PATH,
+ * so a wsl.exe committed to a repository would run instead (CWE-427; review X2-3). */
+function wslExe() {
+  return path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'wsl.exe');
 }
 
 function cliName() {
@@ -38,7 +45,7 @@ function taskExecution(args, folder) {
   if (isRemoteWsl(folder) || process.platform !== 'win32') {
     return new vscode.ProcessExecution('bash', bashArgs(args), { cwd: folder.uri.path });
   }
-  return new vscode.ProcessExecution('wsl.exe', ['-e', 'bash', ...bashArgs(args)], { cwd: folder.uri.fsPath });
+  return new vscode.ProcessExecution(wslExe(), ['-e', 'bash', ...bashArgs(args)], { cwd: folder.uri.fsPath });
 }
 
 /**
@@ -50,9 +57,10 @@ function processCommand(args, folder) {
   if (process.platform !== 'win32') return { file: 'bash', args: bashArgs(args), cwd: folder.uri.fsPath };
   if (isRemoteWsl(folder)) {
     const distro = folder.uri.authority.replace(/^wsl\+/, '');
-    return { file: 'wsl.exe', args: ['-d', distro, '--cd', folder.uri.path, '-e', 'bash', ...bashArgs(args)], cwd: undefined };
+    return { file: wslExe(), args: ['-d', distro, '--cd', folder.uri.path, '-e', 'bash', ...bashArgs(args)], cwd: undefined };
   }
-  return { file: 'wsl.exe', args: ['-e', 'bash', ...bashArgs(args)], cwd: folder.uri.fsPath };
+  // the folder goes to --cd (a Windows path), not as the working folder (review X2-3)
+  return { file: wslExe(), args: ['--cd', folder.uri.fsPath, '-e', 'bash', ...bashArgs(args)], cwd: undefined };
 }
 
 /**
@@ -97,4 +105,4 @@ function needsKeepalive(/** @type {vscode.WorkspaceFolder} */ folder) {
   return process.platform === 'win32' && !isRemoteWsl(folder);
 }
 
-module.exports = { taskExecution, processCommand, run, spawnDetached, needsKeepalive, isRemoteWsl, cliName };
+module.exports = { taskExecution, processCommand, run, spawnDetached, needsKeepalive, isRemoteWsl, cliName, wslExe };

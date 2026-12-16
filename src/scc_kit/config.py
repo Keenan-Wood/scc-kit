@@ -262,8 +262,13 @@ def check(key: str, v: Any) -> str | None:
         return "expected 10 to 60"
     if k.type is int and v < 0:
         return "must not be negative"
-    if key == "host" and not v:
-        return "must not be empty"
+    if key == "host" and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", v or ""):
+        # it is passed to ssh: an alias, never an option such as -oProxyCommand=... (review S2-5)
+        return "expected the name of a Host block in ~/.ssh/config (letters, digits and . _ -), e.g. scc"
+    if key == "resume_exit" and v != 0 and not 3 <= v <= 125:
+        # 1 and 2 are every error, 126 and up the shell's and signals' (137 = killed): those
+        # would make failures read as "stopped, resubmit" (review D2-2)
+        return "expected 0 (off) or 3 to 125"
     if k.type is list and not all(isinstance(x, str) and x for x in v):
         return "expected a list of non-empty strings"
     if key == "fetch_dirs":

@@ -44,7 +44,7 @@ while IFS= read -r cmd; do
   bash -c "$cmd" < /dev/null
   rc=$?
   echo "=== exit $rc after $(( $(date +%s) - t0 )) s | $cmd"
-  if (( rc == ${SCC_RESUME_EXIT:-3} )); then stopped=1; elif (( rc != 0 )); then fail=1; fi
+  if (( rc != 0 && rc == ${SCC_RESUME_EXIT:-3} )); then stopped=1; elif (( rc != 0 )); then fail=1; fi
 done < <(grep -vE '^[[:space:]]*(#|$)' "$TASKS" | sed -n "${start},${end}p")
 # the task's exit status is what qacct, the status bar and the dashboard report:
 # 1 if any command failed, 3 (resume_exit) if one stopped to be resubmitted, else 0

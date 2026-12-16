@@ -39,9 +39,9 @@ from pathlib import Path
 
 def resume_exit() -> int:
     """The 'saved and stopped, resubmit' exit status: SCC_RESUME_EXIT (as qsub passes it to
-    jobs) or RESUME_EXIT, else 3; as in scc_pool.py."""
+    jobs) or RESUME_EXIT, else 3; 0 means resuming is off. As in scc_pool.py."""
     try:
-        return int(os.environ.get("SCC_RESUME_EXIT") or os.environ.get("RESUME_EXIT") or "3") or 3
+        return int(os.environ.get("SCC_RESUME_EXIT") or os.environ.get("RESUME_EXIT") or "3")
     except ValueError:
         return 3
 
@@ -146,13 +146,17 @@ def main(argv=None) -> int:
     try:
         value = func(**args) if isinstance(args, dict) else func(*args) if isinstance(args, list) else func(args)
     except stop_types as e:
+        if not resume_exit():          # resume_exit = 0: off, so stopping early is a failure (D2-2)
+            print(f"scc_run: stopped early ({e or 'saved'}), but resuming is off (resume_exit = 0): failed",
+                  flush=True)
+            return 1
         print(f"scc_run: stopped early ({e or 'saved'}); resubmit to continue", flush=True)
         return resume_exit()
     except SystemExit as e:
         if e.code is not None and not isinstance(e.code, int):
             print(f"scc_run: {e.code}", file=sys.stderr, flush=True)   # SystemExit("message")
         code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
-        if code == resume_exit():
+        if code and code == resume_exit():
             print(f"scc_run: stopped early (exit {code}); resubmit to continue", flush=True)
         return code
     except Exception:                                      # noqa: BLE001

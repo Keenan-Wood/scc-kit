@@ -55,8 +55,9 @@ Then reload open VS Code windows. After installing a newer release of the `scc` 
 ## Keys and safety
 
 - **Ctrl+Alt+S** submits only from a job script or spec in `jobs/`. On keyboards where AltGr is Ctrl+Alt (German, Polish, …), rebind it in **Keyboard Shortcuts** (search "SCC: Submit"); there is no default key for Refresh Queue.
-- The submit picker starts on **Don't submit** and shows the destination (`host:remote_dir`). The cancel dialog's buttons are **Delete job (qdel)** and **Keep job**.
-- `scc.cliPath` and `scc.installSource` can only be set in your user settings, not by a workspace.
+- The submit picker starts on **Don't submit** and shows the destination (`host:remote_dir`). Typing doesn't move it to **Submit**: pick with the arrow keys or the mouse. Submitting always needs that check and confirmation; a tasks.json `submit` task without them is refused. The cancel dialog's buttons are **Delete job (qdel)** and **Keep job**.
+- `scc.cliPath` and `scc.installSource` can only be set in your user settings (not by a workspace), and apply in WSL windows too.
+- On Windows, `wsl.exe` is started from `System32` by its full path, never from the project folder.
 
 ## About
 
