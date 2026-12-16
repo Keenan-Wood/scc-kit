@@ -45,7 +45,10 @@ Host scc
 
 @pytest.fixture
 def env(tmp_path):
-    e = {k: v for k, v in os.environ.items() if not k.startswith("SCC_")}
+    # without SCC_* from your shell, nor the engine's names for settings (QUEUE_POLL_SEC, ...)
+    from scc_kit import config
+    engine_names = {k.env for k in config.KEYS.values() if k.env}
+    e = {k: v for k, v in os.environ.items() if not k.startswith("SCC_") and k not in engine_names}
     e.update(PYTHONPATH=str(SRC), SCC_USER_CONFIG=str(tmp_path / "user" / "config.toml"),
              XDG_CACHE_HOME=str(tmp_path / "cache"), PYTHONIOENCODING="utf-8", HOME=str(tmp_path / "home"),
              SCC_SSH_G="0",      # never run ssh in tests (ssh -G would also read the real ~/.ssh/config)

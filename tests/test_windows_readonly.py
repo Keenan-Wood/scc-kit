@@ -43,6 +43,22 @@ def test_status_active_dashboard(tmp_path):
     assert r.returncode == 0 and (root / ".scc" / "dashboard.html").is_file(), r.stderr
 
 
+def test_the_dashboard_judges_the_watcher_by_its_age_too(tmp_path):
+    """The page is rewritten only every DERIVED_EVERY while the heartbeat beats every TICK: its
+    watcher check (watcherAlive, tested in vscode/test/dashboard.test.js) needs page_max beyond
+    that, or it says "watcher not running" between rewrites. Its polling text needs min_s."""
+    import re
+
+    from scc_kit import jobs as J
+    root = project(tmp_path)
+    assert jobs(root, "dashboard").returncode == 0
+    html = (root / ".scc" / "dashboard.html").read_text(encoding="utf-8")
+    d = json.loads(re.search(r'<script id="scc-data" type="application/json">(.*?)</script>', html, re.S).group(1))
+    assert d["page_max"] > J.DERIVED_EVERY + J.TICK and d["heartbeat_max"] == J.HEARTBEAT_MAX
+    assert d["poll"]["min_s"] == 300 and d["poll"]["fast_s"] == 600
+    assert "watcherAlive(D, now())" in html
+
+
 def test_expect_and_cancel_check(tmp_path):
     root = project(tmp_path)
     r = jobs(root, "expect", "--script", "jobs/sweep.sh", "--hrt", "2:00:00", "--ntasks", "4", "--tc", "4")

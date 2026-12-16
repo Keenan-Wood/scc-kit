@@ -34,7 +34,9 @@ jobs:
       - name: Type check (mypy)
         run: uv run --locked --group dev mypy
       - name: Extension unit tests
-        run: node vscode/test/model.test.js
+        run: |
+          node vscode/test/model.test.js
+          node vscode/test/dashboard.test.js
       - name: Extension type check (tsc --checkJs)
         run: |
           npm install --no-save --no-package-lock --prefix vscode/test typescript@5.9.3 @types/vscode@1.90.0 @types/node@22.20.8

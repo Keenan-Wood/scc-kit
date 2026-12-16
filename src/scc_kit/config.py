@@ -51,7 +51,8 @@ KEYS: dict[str, Key] = {
     "limits.max_cores_per_gpu": Key(int, 8, "most cores per GPU", "user", "MAX_CORES_PER_GPU"),
     "scc_tz": Key(str, "America/New_York", "the SCC's time zone: qstat and qacct times are read in it",
                   "user", "SCC_TZ"),
-    "polling.queue_sec": Key(int, 60, "poll this often (s) in a job's first 10 min of waiting to start; then every 5 min",
+    "polling.queue_sec": Key(int, 60, "poll this often (s) in a job's first 10 min of waiting to start; then every 5 min, "
+                             "or this often if longer",
                              "user",
                              "QUEUE_POLL_SEC"),
     "polling.long_min": Key(int, 15, "routine poll interval in minutes (0 = only near expected ends)",

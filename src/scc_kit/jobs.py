@@ -26,16 +26,19 @@ Windows. All other commands need fcntl, i.e. WSL/Linux.
 The loop polls `scc queue` at one of three rates, counted from its last
 automatic poll (`last_auto_poll`), whichever comes first:
   every QUEUE_POLL_SEC (60 s)  while a job waits in the queue, to catch it starting, for the
-                               first 10 min after its submit; every 5 min after that;
+                               first 10 min after its submit; then every 5 min, or every
+                               QUEUE_POLL_SEC if that is longer;
   every 5 min                  from 4 min before the earliest expected end;
   every LONG_POLL_MIN (15 min) otherwise (0 = off).
 There is only ever one loop (watch.lock). A new submission only changes the record, which
-the loop notices within seconds; a newly queued job then brings it back to the 1-minute rate.
+the loop notices within seconds; a newly queued job then brings it back to the QUEUE_POLL_SEC rate.
 Manual `--queue` runs also call `update`, but never change the loop's schedule.
 
 The dashboard (.scc/dashboard.html, from the template data/engine/scc-dashboard.html) and
 .scc/status.txt (the `status` text, for reading without running anything) are rewritten
-whenever the record changes and on every watcher heartbeat.
+whenever the record changes, and at least every DERIVED_EVERY (5 min) while the watcher runs:
+not on every heartbeat, so a project in a synced folder isn't re-synced every 30 s. The page
+judges the watcher by both its age and the heartbeat it was written with (PAGE_MAX).
 
 Standard library only. Environment overrides (for testing):
   SCC_JOBS_FILE         state file (default .scc/jobs.json)
@@ -83,6 +86,8 @@ BACKUP = STATE.with_name(STATE.name + ".bak")   # the last record that read corr
 ARCHIVE = STATE.with_name("jobs-archive.jsonl")  # finished jobs older than ARCHIVE_DAYS, one per line
 ARCHIVE_DAYS = 30
 DERIVED_EVERY = 300             # s: the dashboard and status.txt are rewritten at least this often
+# s: an older dashboard means its watcher has gone. A live one rewrites it within DERIVED_EVERY
+# plus a TICK; the 180 s more allow for the browser's clock differing from WSL's after sleep.
 DASH_TEMPLATE = Path(__file__).resolve().parent / "data" / "engine" / "scc-dashboard.html"
 DASH_KEEP = 3 * 86400           # finished (and fetched) jobs stay on the dashboard this long
 FINAL_TASK_STATES = {"ended", "ok", "failed", "stopped"}
@@ -93,6 +98,7 @@ LEAD = 240 * SCALE              # start polling this long before the expected en
 QUEUE_FAST = 600 * SCALE        # a waiting job is checked every QUEUE_POLL_SEC this long after
                                 # submit, then every MIN_INTERVAL (light on the scheduler)
 TICK = float(os.environ.get("SCC_WATCH_TICK", "30"))
+PAGE_MAX = DERIVED_EVERY + TICK + 180
 HEARTBEAT_MAX = max(120, 4 * TICK)   # older heartbeat = watcher gone (Windows-side check)
 RUNNING_STATES = {"r", "t", "Rr", "Rt"}
 
@@ -289,6 +295,26 @@ def script_meta(script):
     desc = [d.strip() for d in re.findall(r"^#[ \t]*DESCRIPTION:[ \t]*(.*)$", text, re.M)]
     return {"summary": one("SUMMARY"), "est": one("EST"),
             "description": "\n".join(d for d in desc if d)}
+
+
+def interval_text(s: float) -> str:
+    """60 -> "minute", 1800 -> "30 min", 90 -> "1m 30s", 45 -> "45s" (as every() on the dashboard)."""
+    if s == 60:
+        return "minute"
+    if s % 60 == 0:
+        return f"{s / 60:g} min"
+    m, x = divmod(round(s), 60)
+    return f"{m}m {x:02d}s" if m else f"{x}s"
+
+
+def waiting_poll_text() -> str:
+    """How often a waiting job is polled, from the settings: QUEUE_POLL_SEC for its first
+    QUEUE_FAST after submit, then the larger of that and MIN_INTERVAL (as next_poll does)."""
+    queue_s = poll_settings()[0] / SCALE
+    later = max(queue_s, MIN_INTERVAL / SCALE)
+    text = f"polled every {interval_text(queue_s)} while it waits"
+    after = f" (every {interval_text(later)} after {interval_text(QUEUE_FAST / SCALE)})"
+    return text + (after if later != queue_s else "")
 
 
 def poll_settings():
@@ -693,8 +719,7 @@ def cmd_register(a):
             st["jobs"][a.id]["summary"] = a.summary
         if a.remote_dir:                  # where its results are, should remote_dir change (E2-6)
             st["jobs"][a.id]["remote_dir"] = a.remote_dir
-    print(f" tracked job {a.id}: expected {hms(exp)} ({src}), ends ~{fmt_t(now + exp)}; "
-          f"polled every minute while it waits (every 5 min after 10 min)")
+    print(f" tracked job {a.id}: expected {hms(exp)} ({src}), ends ~{fmt_t(now + exp)}; {waiting_poll_text()}")
 
 
 def cmd_remote_dirs(a):
@@ -933,8 +958,8 @@ ACCT_TRIES = 3                  # qacct is asked this many times before "no acco
 def next_poll(st, now):
     """(due, reason) of the next automatic poll, or (None, None) with no active jobs.
     The earliest of: every QUEUE_POLL_SEC while a job waits in the queue (for its first
-    QUEUE_FAST after submit; every 5 min after that, so long waits don't load the
-    scheduler); every 5 min from
+    QUEUE_FAST after submit; after that every MIN_INTERVAL, or QUEUE_POLL_SEC if longer, so
+    long waits don't load the scheduler); every 5 min from
     LEAD before the earliest expected end; every LONG_POLL_MIN. All are counted from the
     last automatic poll. A closed SSH session slows every rate to 5 min."""
     active = [j for j in st["jobs"].values() if j["state"] != "finished"]
@@ -999,8 +1024,10 @@ def dashboard_data(st, now):
         hb = None
     return {"project": ROOT.name, "generated": now, "last_checked": st.get("last_checked"),
             "session_closed": st.get("session_closed"),
-            "heartbeat": hb, "heartbeat_max": HEARTBEAT_MAX, "next_due": next_due(st, now),
-            "poll": dict(zip(("queue_s", "long_s"), (x / SCALE for x in poll_settings()), strict=True)),
+            # the page's watcher check needs both: the heartbeat when it was written, and its age
+            "heartbeat": hb, "heartbeat_max": HEARTBEAT_MAX, "page_max": PAGE_MAX, "next_due": next_due(st, now),
+            "poll": {**dict(zip(("queue_s", "long_s"), (x / SCALE for x in poll_settings()), strict=True)),
+                     "min_s": MIN_INTERVAL / SCALE, "fast_s": QUEUE_FAST / SCALE},
             "jobs": jobs}
 
 

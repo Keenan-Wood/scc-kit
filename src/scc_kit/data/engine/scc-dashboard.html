@@ -141,7 +141,12 @@ function dur(s) {
   return h ? h + "h " + pad(m) + "m" : m ? m + "m " + pad(x) + "s" : x + "s";
 }
 const P = D.poll || {};
-function every(s) { return s % 60 ? dur(s) : s / 60 + " min"; }
+function every(s) { return s === 60 ? "minute" : s % 60 ? dur(s) : s / 60 + " min"; }   // as interval_text()
+function waitPolls() {     // as waiting_poll_text() in jobs.py: queue_s at first, then at least min_s
+  const q = P.queue_s || 60, later = Math.max(q, P.min_s || 300);
+  return every(q) + " while a job waits to start" + (later !== q ? " (every " + every(later) + " after " +
+    every(P.fast_s || 600) + ")" : "");
+}
 function rel(t) {
   if (!t) return "–";
   const s = t - now();
@@ -198,15 +203,25 @@ function counts(tasks) {
   return c;
 }
 
+// Is the watcher running at time T? Two checks, as the page is rewritten only every few minutes
+// (DERIVED_EVERY) while its heartbeat beats every 30 s: the heartbeat was fresh when the page was
+// written (one clock when the watcher wrote it: WSL's), and the page itself is current (a live
+// watcher rewrites it within page_max, which allows for the browser's clock). A watcher killed
+// without its cleanup (wsl --shutdown) looks alive until then. (tested in vscode/test/dashboard.test.js)
+function watcherAlive(D, t) {
+  return !!(D.heartbeat && D.generated) && D.generated - D.heartbeat < D.heartbeat_max
+    && t - D.generated < (D.page_max || D.heartbeat_max);
+}
+
 // ---------------------------------------------------------------- rendering
 function header() {
-  const watcherOn = D.heartbeat && now() - D.heartbeat < D.heartbeat_max;
+  const watcherOn = watcherAlive(D, now());
   return el("header", {},
     el("h1", {}, "SCC jobs ", el("span", { class: "proj" }, "· " + D.project)),
     el("div", { class: "meta" },
       live(() => "queue checked " + (D.last_checked ? rel(D.last_checked) : "never")),
       el("span", {}, el("span", { class: "dot", bg: watcherOn ? "var(--ok)" : "var(--queued)" }),
-        watcherOn ? live(() => "watcher running" + (D.next_due ? " · next poll " + rel(D.next_due) : ""))
+        watcherOn ? live(() => "watcher running" + (D.next_due ? " · next poll " + (D.next_due > now() ? rel(D.next_due) : "due") : ""))
                   : "watcher not running"),
       D.session_closed && D.jobs.some(j => j.state !== "finished")
         ? el("span", {}, el("span", { class: "dot", bg: "var(--warn)" }),
@@ -340,8 +355,8 @@ function render() {
     el("footer", {},
       el("div", { class: "legend" }, ["queued", "running", "ok", "failed", "stopped", "ended", "hold"].map(k =>
         el("span", {}, el("span", { class: "sq", bg: COLOR[k] }), LABEL[k]))),
-      el("div", {}, "From .scc/jobs.json. Tasks update when the watcher polls the queue: every " +
-        every(P.queue_s || 60) + " while a job waits to start (every 5 min after 10 min), every 5 min near expected ends" +
+      el("div", {}, "From .scc/jobs.json. Tasks update when the watcher polls the queue: every " + waitPolls() +
+        ", every " + every(P.min_s || 300) + " near expected ends" +
         (P.long_s > 0 ? ", every " + every(P.long_s) + " otherwise" : "") +
         ". Run “SCC: my queue” to poll now. This page reloads every 30 s."))].flat());
   setInterval(() => LIVE.forEach(f => f()), 1000);

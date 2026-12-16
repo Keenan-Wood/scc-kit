@@ -1,0 +1,64 @@
+// The dashboard's own logic (src/scc_kit/data/engine/scc-dashboard.html), run in Node: the page
+// is rewritten only every few minutes, so its watcher status must not go stale between rewrites.
+//   node vscode/test/dashboard.test.js
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const assert = require('assert');
+
+const page = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'scc_kit', 'data', 'engine', 'scc-dashboard.html'), 'utf8');
+/** @param {string} name */
+function source(name) {          // a top-level function of the page's script, by name
+  const m = page.match(new RegExp(`\\nfunction ${name}\\([^)]*\\) \\{[^\\n]*\\}[^\\n]*\\n`))   // on one line
+    || page.match(new RegExp(`\\nfunction ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}\\n`));
+  assert(m, `${name} not found in the dashboard template`);
+  return m[0];
+}
+/** @param {string} name */
+function fn(name) { return new Function(`${source(name)}; return ${name};`)(); }
+
+let failed = 0;
+/** @param {string} name @param {() => void} f */
+function test(name, f) {
+  try { f(); console.log(`ok   ${name}`); } catch (e) { failed++; console.log(`FAIL ${name}\n  ${e}`); }
+}
+
+const watcherAlive = fn('watcherAlive');
+const T = 1_800_000_000;          // the browser's "now"
+// as jobs.py writes them: HEARTBEAT_MAX = 120, PAGE_MAX = DERIVED_EVERY (300) + TICK (30) + 180
+const page_at = (written, heartbeatAge) => ({ generated: T - written, heartbeat: T - written - heartbeatAge,
+  heartbeat_max: 120, page_max: 510 });
+
+test('a page written 200 s ago, with a heartbeat fresh then: running', () => {
+  assert.strictEqual(watcherAlive(page_at(200, 5), T), true);     // (the old check said "not running")
+});
+test('a page written 200 s ago, with a heartbeat 150 s old then: not running', () => {
+  assert.strictEqual(watcherAlive(page_at(200, 150), T), false);
+});
+test('a page written 600 s ago: not running (a live watcher rewrites it within 330 s)', () => {
+  assert.strictEqual(watcherAlive(page_at(600, 5), T), false);
+});
+test("a page written 330 s ago, with WSL's clock 150 s behind the browser's: running", () => {
+  assert.strictEqual(watcherAlive(page_at(480, 5), T), true);
+});
+test('a page just written by a live watcher: running', () => {
+  assert.strictEqual(watcherAlive(page_at(0, 30), T), true);
+});
+test('no heartbeat at all: not running', () => {
+  assert.strictEqual(watcherAlive({ ...page_at(10, 0), heartbeat: null }, T), false);
+});
+
+// The footer's polling text (waitPolls), from the page's own helpers
+const helpers = ['dur', 'every', 'waitPolls'].map(source).join('');
+const pad = (page.match(/\nconst pad = [^\n]*\n/) || [''])[0];
+const waitPolls = (/** @type {object} */ P) => new Function('P', `${pad}${helpers}; return waitPolls();`)(P);
+test('the footer follows polling.queue_sec', () => {
+  assert.strictEqual(waitPolls({ queue_s: 60, min_s: 300, fast_s: 600 }),
+    'minute while a job waits to start (every 5 min after 10 min)');
+  assert.strictEqual(waitPolls({ queue_s: 1800, min_s: 300, fast_s: 600 }), '30 min while a job waits to start');
+  assert.strictEqual(waitPolls({ queue_s: 90, min_s: 300, fast_s: 600 }),
+    '1m 30s while a job waits to start (every 5 min after 10 min)');
+});
+
+console.log(failed ? `${failed} failed` : 'all passed');
+process.exit(failed ? 1 : 0);

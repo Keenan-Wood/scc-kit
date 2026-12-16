@@ -152,7 +152,7 @@ function waiting(j) {
 
 /**
  * Next automatic poll and why, as next_poll() in jobs.py: the earliest of every
- * queueSec while a job waits (for QUEUE_FAST after its submit, then every 5 min), every
+ * queueSec while a job waits (for QUEUE_FAST after its submit, then every 5 min or queueSec if longer), every
  * 5 min from LEAD before the earliest expected end, and
  * every longMin; all from the last automatic poll. A closed session slows it to 5 min.
  * @param {JobRecord|null} rec @param {Polling} p @param {number} now

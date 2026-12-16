@@ -259,7 +259,7 @@ Any setting can go in either file. The "usual home" below is only where `scc ini
 | `limits.shared_gpus` | `2` | your defaults | GPUs per user at once in the shared GPU queues (SCC quota) |
 | `limits.max_cores_per_gpu` | `8` | your defaults | most cores per GPU |
 | `scc_tz` | `"America/New_York"` | your defaults | the SCC's time zone: qstat and qacct print times in it, whatever your computer's zone |
-| `polling.queue_sec` | `60` | your defaults | poll this often (s, at least 30) in a job's first 10 minutes of waiting to start; every 5 minutes after that |
+| `polling.queue_sec` | `60` | your defaults | poll this often (s, at least 30) in a job's first 10 minutes of waiting to start; after that every 5 minutes, or this often if it's longer |
 | `polling.long_min` | `15` | your defaults | routine poll interval in minutes (0 = only near expected ends) |
 | `job.cores` | `1` | your defaults | cores per call for generated jobs, unless a job says otherwise |
 | `job.modules` | `["python3"]` | your defaults | modules generated jobs load (names such as `python3/3.12.4`) |
@@ -513,7 +513,7 @@ Uploaded files can't be written by your group or others on the SCC (`--chmod=go-
 - **The job record:** submitting records the job in `.scc/jobs.json` and starts a background watcher (`scc watch`; log `.scc/watch.log`) if none is running.
 - **Expected time:** from the `# EXPECT:` line, or derived from h_rt.
 - **Polling rates:** the watcher checks the queue (`scc queue`) at whichever rate comes first:
-  - every minute while a job waits to start (`polling.queue_sec`), for its first 10 minutes; every 5 minutes after that, so jobs that wait hours for a GPU don't keep querying the scheduler;
+  - every minute while a job waits to start (`polling.queue_sec`), for its first 10 minutes; after that every 5 minutes (or `polling.queue_sec`, if it's longer), so jobs that wait hours for a GPU don't keep querying the scheduler;
   - every 5 minutes from 4 minutes before an expected end;
   - every 15 minutes otherwise (`polling.long_min`).
 

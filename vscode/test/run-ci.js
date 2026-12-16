@@ -9,7 +9,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const cp = require('child_process');
-const { runTests } = require('@vscode/test-electron');
+const { runTests, downloadAndUnzipVSCode } = require('@vscode/test-electron');
 
 (async () => {
   const repo = path.resolve(__dirname, '..', '..');
@@ -18,7 +18,17 @@ const { runTests } = require('@vscode/test-electron');
   const udd = path.join(scratch, 'udd');
   cp.execFileSync('bash', [path.join(__dirname, 'make-project.sh'), proj, udd], { stdio: 'inherit' });
   try {
+    let exe = await downloadAndUnzipVSCode();
+    // VS Code for macOS (1.151) has no Contents/MacOS/Electron, the name test-electron 2.5 expects:
+    // take what that folder has (Code, in recent builds)
+    if (!fs.existsSync(exe) && process.platform === 'darwin') {
+      const dir = path.dirname(exe);
+      const names = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+      console.log(`no ${path.basename(exe)} in ${dir}; it has: ${names.join(', ') || 'nothing'}`);
+      if (names.length) exe = path.join(dir, names.includes('Code') ? 'Code' : names[0]);
+    }
     await runTests({
+      vscodeExecutablePath: exe,
       extensionDevelopmentPath: path.join(repo, 'vscode'),
       extensionTestsPath: path.join(__dirname, 'integration.js'),
       launchArgs: [proj, '--user-data-dir', udd, '--extensions-dir', path.join(scratch, 'ext'),

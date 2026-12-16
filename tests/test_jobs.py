@@ -288,3 +288,23 @@ def test_the_archive_lists_each_job_once(tmp_path, monkeypatch):
     monkeypatch.setattr(jobs, "ARCHIVE", arch)
     got = jobs.archived_jobs()
     assert [j["id"] for j in got] == ["2", "1"] and got[1]["name"] == "a2"
+
+
+@needs_linux
+def test_the_tracked_message_tells_the_real_polling(proj, env):
+    """polling.queue_sec reaches the engine as QUEUE_POLL_SEC; the message used to say "every
+    minute" whatever it was. After 10 minutes: every 5 minutes, or queue_sec if longer."""
+    (proj / "jobs").mkdir(exist_ok=True)
+    (proj / "jobs" / "x.sh").write_text("#!/bin/bash -l\n# SUMMARY: s\n")
+    reg = ["register", "--name", "x", "--script", "jobs/x.sh", "--hrt", "1:00:00", "--ntasks", "1", "--tc", "1"]
+    r = jobs_py(proj, env, *reg, "--id", "1")
+    assert "polled every minute while it waits (every 5 min after 10 min)" in r.stdout, r.stdout + r.stderr
+    r = jobs_py(proj, env, *reg, "--id", "2", extra={"QUEUE_POLL_SEC": "1800"})
+    assert r.stdout.rstrip().endswith("polled every 30 min while it waits"), r.stdout + r.stderr
+    r = jobs_py(proj, env, *reg, "--id", "3", extra={"QUEUE_POLL_SEC": "90"})
+    assert "polled every 1m 30s while it waits (every 5 min after 10 min)" in r.stdout, r.stdout + r.stderr
+    # the whole way: the setting, through the scc command, to the job record's message
+    from .conftest import run_scc
+    run_scc(env, proj, "config", "set", "--user", "polling.queue_sec", "1800")
+    r = run_scc(env, proj, "_jobs", *reg, "--id", "4", check=False)
+    assert r.stdout.rstrip().endswith("polled every 30 min while it waits"), r.stdout + r.stderr
