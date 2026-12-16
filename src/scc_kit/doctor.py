@@ -91,7 +91,7 @@ def bash_version() -> str:
 
 
 def run() -> int:
-    bad = 0
+    bad = warned = 0
 
     def ok(msg: str) -> None:
         print(f"  ✓ {msg}")
@@ -102,6 +102,8 @@ def run() -> int:
         print(f"  ✗ {msg}" + (f"\n      {fix}" if fix else ""))
 
     def warn(msg: str, fix: str = "") -> None:
+        nonlocal warned
+        warned += 1
         print(f"  ! {msg}" + (f"\n      {fix}" if fix else ""))
 
     print(f"scc-kit {__version__} (Python {sys.version.split()[0]}, {sys.executable})")
@@ -254,16 +256,26 @@ def run() -> int:
         print(f"  · they apply when Claude Code starts in {root} (not in jobs/ or a parent folder)")
 
     print("VS Code")
-    from .vsix import status
+    from .vsix import OLD_KEYBINDINGS_FIX, by_hand, describe_old_keybindings, old_task_keybindings, status
     state, ver = status()
     if state == "ok":
         ok(f"extension SCC Jobs {ver}")
     elif state == "no-code":
         warn("VS Code's `code` command not found here; can't check the extension (scc extension install needs it)",
              "in VS Code: Command Palette > Shell Command: Install 'code' command in PATH" if plat.kind == "macos" else "")
-    elif state == "outdated":
-        warn(f"extension {ver} is older than the kit ({__version__})", "scc extension install")
+    elif state == "outdated":                        # 0.4.0, the old kit's, has none of its commands
+        fail(f"extension SCC Jobs {ver} is older than the kit ({__version__}): it may lack the kit's commands",
+             f"scc extension install. {by_hand()}")
+    elif state == "newer":                           # e.g. another WSL distribution's kit: no downgrade
+        warn(f"extension SCC Jobs {ver} is newer than the kit ({__version__})",
+             "update the kit to match it (README, Upgrading)")
+    else:                                            # the command line alone is a fine way to work
+        warn("extension SCC Jobs not installed (needed only to use the kit from VS Code)", "scc extension install")
+    stale = old_task_keybindings()
+    if stale:
+        warn(describe_old_keybindings(stale), OLD_KEYBINDINGS_FIX)
+    if bad:
+        print(f"{bad} problem(s)" + (f", {warned} warning(s) (marked !)" if warned else ""))
     else:
-        warn("extension SCC Jobs not installed", "scc extension install")
-    print("all good" if not bad else f"{bad} problem(s)")
+        print(f"no problems, {warned} warning(s) (marked !)" if warned else "all good")
     return 1 if bad else 0

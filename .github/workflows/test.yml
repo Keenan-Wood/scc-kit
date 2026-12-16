@@ -70,7 +70,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Read-only commands, guard hook, skill, extension contract
         shell: bash
-        run: uv run --locked --group dev python -m pytest -q tests/test_windows_readonly.py tests/test_guard.py tests/test_skill.py tests/test_contract.py
+        run: uv run --locked --group dev python -m pytest -q tests/test_windows_readonly.py tests/test_guard.py tests/test_skill.py tests/test_contract.py tests/test_doctor.py tests/test_tools.py tests/test_vscode.py
 
   macos:
     # macOS (Apple Silicon) with its own /bin/bash 3.2 and BSD tools, plus Homebrew's rsync 3:
@@ -175,8 +175,8 @@ jobs:
 
   extension-macos:
     # The same integration test on macOS: its /bin/bash 3.2 runs the stub scc and make-project.sh,
-    # and VS Code needs no virtual display there.
-    runs-on: macos-latest
+    # and VS Code needs no virtual display there. (macos-15: macos-latest's runners were twice unavailable)
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

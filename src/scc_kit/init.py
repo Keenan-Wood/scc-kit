@@ -381,40 +381,45 @@ def write_claude_pointer(root: Path) -> None:
 
 
 def strip_jsonc(text: str) -> str:
-    """Remove // and /* */ comments and trailing commas outside strings (VS Code JSON)."""
-    out, i, n, in_str = [], 0, len(text), False
-    while i < n:
-        c = text[i]
-        if in_str:
-            out.append(c)
-            if c == "\\" and i + 1 < n:
-                out.append(text[i + 1])
-                i += 1
-            elif c == '"':
-                in_str = False
-        elif c == '"':
-            in_str = True
-            out.append(c)
-        elif text.startswith("//", i):
-            while i < n and text[i] != "\n":
-                i += 1
-            continue
-        elif text.startswith("/*", i):
-            j = text.find("*/", i + 2)
-            i = n if j < 0 else j + 2
-            continue
-        elif c == ",":
-            j = i + 1
-            while j < n and text[j] in " \t\r\n":
-                j += 1
-            if j < n and text[j] in "}]":
-                i += 1
+    """VS Code's JSON as plain JSON: // and /* */ comments removed, then trailing commas, both
+    only outside strings (URLs hold //). Two passes, so a comma before a comment (`1, // last`
+    then `]`) counts as trailing too."""
+    def scan(text: str, drop) -> str:             # DROP(text, i) -> where to go on, or None to keep
+        out, i, in_str = [], 0, False
+        while i < len(text):
+            c = text[i]
+            if in_str:
+                out.append(text[i:i + 2] if c == "\\" else c)
+                i += 2 if c == "\\" else 1
+                in_str = c != '"'
                 continue
+            nxt = drop(text, i)
+            if nxt is not None:
+                i = nxt
+                continue
+            in_str = c == '"'
             out.append(c)
-        else:
-            out.append(c)
-        i += 1
-    return "".join(out)
+            i += 1
+        return "".join(out)
+
+    def comment(t: str, i: int) -> int | None:
+        if t.startswith("//", i):
+            j = t.find("\n", i)
+            return len(t) if j < 0 else j
+        if t.startswith("/*", i):
+            j = t.find("*/", i + 2)
+            return len(t) if j < 0 else j + 2
+        return None
+
+    def trailing_comma(t: str, i: int) -> int | None:
+        if t[i] != ",":
+            return None
+        j = i + 1
+        while j < len(t) and t[j] in " \t\r\n":
+            j += 1
+        return i + 1 if j < len(t) and t[j] in "}]" else None
+
+    return scan(scan(text, comment), trailing_comma)
 
 
 def load_json(p: Path) -> tuple[dict, bool]:
@@ -881,11 +886,18 @@ def run(root: Path, a: argparse.Namespace) -> int:
     if cfg.errors:
         print("Fix the settings problems above with: scc config set KEY VALUE")
     from . import vsix
-    vsix.offer(a.extension)
+    ext_problem = vsix.offer(a.extension)
+    if legacy:                                       # the user's own bindings to the old kit's tasks
+        stale = vsix.old_task_keybindings()
+        if stale:
+            print(f"! {vsix.describe_old_keybindings(stale)}\n    {vsix.OLD_KEYBINDINGS_FIX}")
     if changed and not cfg.errors:
         print("Next: scc doctor (checks SSH and the rest), then make a job with scc new.")
     if not settings_ok:
         print("✗ .claude/settings.json wasn't updated (above): fix it, then run scc init again")
+    if ext_problem:
+        # last, where it isn't missed; the project itself is set up, so the exit status stays 0
+        print(f"✗ {ext_problem}")
     return 1 if cfg.errors or not settings_ok else 0
 
 

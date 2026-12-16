@@ -595,7 +595,9 @@ Projects set up by the old `scc-install` have `tools/scc.conf` and copies of the
 - **Claude:** swaps the old Claude permissions for new ones, and replaces CLAUDE.md's `## SCC batch jobs` section with the one-sentence pointer;
 - **job scripts:** offers to rewrite job scripts that use `tools/scc_pool.py` to `"$SCC_KIT/scc_pool.py"`.
 
-The job record (`.scc/jobs.json`) carries over unchanged. The old status bar extension is replaced by `scc extension install`; it has the same id.
+The job record (`.scc/jobs.json`) carries over unchanged. The old status bar extension is replaced by `scc extension install`; it has the same id. After migrating, check two things in VS Code:
+- **The extension:** `scc init` updates it. If its last line says the extension wasn't installed, run `scc extension install`, or install it by hand (`scc extension build --out /mnt/c/Users/YOU/Downloads`, then in VS Code: Extensions view > ... > **Install from VSIX…**). Then **Developer: Reload Window**. Until then VS Code runs the old extension, which has none of the new commands: no cloud button, no Ctrl+Alt+S, no status bar item. `scc doctor` reports an old extension as a problem.
+- **Your own keybindings:** bindings in your VS Code `keybindings.json` that run the old `SCC: …` tasks stop working with the migration, and they override the extension's Ctrl+Alt+S. Remove them (**Preferences: Open Keyboard Shortcuts (JSON)**). `scc init` and `scc doctor` name any they find; the kit never edits that file.
 
 ## Help from BU Research Computing
 
