@@ -137,12 +137,15 @@ def open_project(need_remote: bool = False, need_project: bool = False, quiet: b
         if problem:
             raise SystemExit(err(problem, 2))
     if (need_remote or need_project) and str(cfg["remote_dir"]).startswith("/restricted/"):
-        from .init import sync_folder
+        from .init import ICLOUD_CHECK, maybe_icloud, sync_folder
         synced = sync_folder(root)
         if synced:                                       # review S2-1
             print(f"! this /restricted/ project is in {synced}, a cloud-synced folder: fetched results and "
                   "logs carry the input's classification and would be copied to that service (README, Data "
                   "on the SCC)", file=sys.stderr)
+        elif icloud := maybe_icloud(root):               # macOS (review M-10)
+            print(f"! this /restricted/ project is in {icloud}, which iCloud copies to its servers "
+                  f"if its Desktop & Documents option is on: {ICLOUD_CHECK}", file=sys.stderr)
     if need_remote or need_project:
         from .init import restricted_problem
         problem = restricted_problem(cfg)

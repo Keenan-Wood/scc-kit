@@ -5,7 +5,7 @@ On Windows the kit runs inside WSL, because it needs `ssh`, `rsync` and one shar
 ```bash
 sudo apt install openssh-client rsync          # once, if missing
 curl -LsSf https://astral.sh/uv/install.sh | sh # uv, once
-uv tool install https://github.com/Keenan-Wood/scc-kit/releases/download/v1.2.1/scc_kit-1.2.1-py3-none-any.whl
+uv tool install https://github.com/Keenan-Wood/scc-kit/releases/download/v1.3.0/scc_kit-1.3.0-py3-none-any.whl
 scc extension install                           # this extension, matching the command
 ```
 

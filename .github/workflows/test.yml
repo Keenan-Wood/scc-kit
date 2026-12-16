@@ -74,9 +74,8 @@ jobs:
 
   macos:
     # macOS (Apple Silicon) with its own /bin/bash 3.2 and BSD tools, plus Homebrew's rsync 3:
-    # informational until the port lands (1.3.0), so it records what fails without blocking.
+    # what a Mac user has after `brew install rsync` (macOS support is a preview since 1.3.0).
     runs-on: ${{ matrix.os }}
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -173,3 +172,19 @@ jobs:
         run: |
           npm install --no-save --no-package-lock --prefix vscode/test @vscode/test-electron@2.5.2
           xvfb-run -a node vscode/test/run-ci.js
+
+  extension-macos:
+    # The same integration test on macOS: its /bin/bash 3.2 runs the stub scc and make-project.sh,
+    # and VS Code needs no virtual display there.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: VS Code integration test
+        run: |
+          npm install --no-save --no-package-lock --prefix vscode/test @vscode/test-electron@2.5.2
+          node vscode/test/run-ci.js

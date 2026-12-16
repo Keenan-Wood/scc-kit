@@ -1,4 +1,4 @@
-# scc-kit: BU SCC batch jobs from WSL, Linux and VS Code
+# scc-kit: BU SCC batch jobs from WSL, Linux, macOS (preview) and VS Code
 
 `scc-kit` gives you the `scc` command, and a VS Code extension (**SCC Jobs**) as its front end. With them you can:
 - make job scripts, from a Python function, a command, or a template;
@@ -25,7 +25,7 @@ scc-kit is an independent tool: it isn't made, supported or endorsed by Boston U
 
 ## Install (once per computer)
 
-The kit runs in a Linux shell: on Windows inside **WSL** (Ubuntu on Windows), or on a **Linux** computer directly. It needs `ssh`, `rsync` and a single SSH session that every command shares. (macOS support is in preparation.)
+The kit runs in a Unix shell: on Windows inside **WSL** (Ubuntu on Windows), on a **Linux** computer directly, or on a **Mac** (a preview: tested in CI, and being tried on real Macs). It needs `ssh`, rsync 3 and a single SSH session that every command shares.
 
 ### Windows (WSL)
 
@@ -60,6 +60,24 @@ Git Bash and Windows OpenSSH don't work, and neither does a Windows Python: ever
 - **If VS Code says `scc` isn't installed,** set **`scc.cliPath`** to `~/.local/bin/scc` (written out as `/home/you/.local/bin/scc`). This happens when your `~/.bash_profile` doesn't read `~/.profile`, where uv's installer puts `~/.local/bin`.
 - **Remote windows:** the extension stays quiet in Remote-SSH, Dev Container and Codespaces windows. `scc` runs on the computer in front of you, which keeps the SSH session to the SCC; install the kit there, not on a machine you reach through VS Code.
 
+### macOS (preview)
+
+macOS 15 and later on Apple Silicon is tested in CI; Intel Macs should work but aren't tested. `scc doctor` checks the setup, and problems are welcome as [GitHub issues](https://github.com/Keenan-Wood/scc-kit/issues).
+
+1. **Tools:** [Homebrew](https://brew.sh) first (it also installs Apple's command line tools), then:
+   ```bash
+   brew install rsync                                     # rsync 3: Apple's own can't do what the kit needs
+   curl -LsSf https://astral.sh/uv/install.sh | sh        # uv; open a new terminal afterwards
+   ```
+   The kit finds Homebrew's rsync even where Apple's comes first on PATH, and refuses Apple's with this hint. To use another rsync 3: `scc config set --user tools.rsync /path/to/rsync`.
+2. **SSH** and 3. **the scc command:** as below. macOS's own `ssh` and `bash` (3.2) are fine.
+- **`scc extension install`** uses VS Code's `code` command, which the kit also finds inside VS Code's app. If it doesn't, run **Shell Command: Install 'code' command in PATH** from VS Code's Command Palette.
+- **The submit shortcut** is Control+Option+S (Cmd+Option+S is Save All).
+- **`/restricted/` projects:** not in iCloud Drive, and not in Desktop or Documents if iCloud syncs them (System Settings > Apple Account > iCloud > iCloud Drive > Desktop & Documents Folders). The kit warns about both ([Data on the SCC](#data-on-the-scc)).
+- **File names:** a Mac's disk ignores case by default, so two results on the SCC named `Run1.log` and `run1.log` become one file when fetched. Names with accents may arrive in a different Unicode form than a job expects; plain ASCII names avoid both.
+- **Sleep:** a closed lid ends the SSH session as on any laptop; the first command after waking asks for your password and Duo again ([After sleep or a restart](#after-sleep-or-a-restart)). `.DS_Store` and `._*` files are never uploaded.
+- **OpenSSH's post-quantum notice:** macOS 26.3 and later may print a three-line notice when `scc session` connects, if the SCC's server doesn't offer a post-quantum key exchange. It's a notice, not an error. To silence it, add `IgnoreUnknown WarnWeakCrypto` and `WarnWeakCrypto no-pq-kex` to the `Host scc` block (your choice: it hides a security notice).
+
 ### Then, everywhere
 
 2. **SSH.** Add this to `~/.ssh/config` (in WSL, on Windows), replacing `YOUR_BU_LOGIN`:
@@ -81,7 +99,7 @@ Git Bash and Windows OpenSSH don't work, and neither does a Windows Python: ever
 
 3. **The scc command and the extension,** from a GitHub release (the newest is on the [Releases](https://github.com/Keenan-Wood/scc-kit/releases) page):
    ```bash
-   uv tool install https://github.com/Keenan-Wood/scc-kit/releases/download/v1.2.1/scc_kit-1.2.1-py3-none-any.whl
+   uv tool install https://github.com/Keenan-Wood/scc-kit/releases/download/v1.3.0/scc_kit-1.3.0-py3-none-any.whl
    scc extension install          # the matching SCC Jobs extension, into VS Code
    scc doctor                     # checks the tools, the SSH block and the rest
    ```
@@ -121,7 +139,7 @@ Running `scc init` again is safe. It changes nothing that is already current, an
    - **A spec:** write `jobs/NAME.py` and run `scc new jobs/NAME.py`.
    - Claude Code can do either. See [Making jobs](#making-jobs).
 2. **Look at it.** Open `jobs/NAME.sh` (generated) or the spec. `scc preview jobs/NAME.sh` runs the full check locally and shows what would be uploaded.
-3. **Submit.** With the script or spec open, press **Ctrl+Alt+S** (it works only on `jobs/*.sh` and `jobs/*.py`), or click the cloud button in the editor title. The confirmation picker shows where the project goes and starts on **Don't submit**: choose **Submit** to send it.
+3. **Submit.** With the script or spec open, press **Ctrl+Alt+S** (Control+Option+S on a Mac; it works only on `jobs/*.sh` and `jobs/*.py`), or click the cloud button in the editor title. The confirmation picker shows where the project goes and starts on **Don't submit**: choose **Submit** to send it.
    - **Check:** runs in a terminal. If anything fails, the terminal stays open and nothing is submitted.
    - **Picker:** at the top of VS Code it shows the key points (project, h_rt, array size and cores, GPUs, expected time, upload size) and any warnings, with **Submit** and **Don't submit**.
    - **Submit:** uploads the project with rsync and runs `qsub`. If the SSH session is closed, that terminal asks for your password and Duo.
@@ -598,11 +616,11 @@ vscode/            the extension (plain JavaScript, no build step); test/ has un
 tests/             pytest suite
 hatch_build.py     packages vscode/ into the wheel as scc_kit/data/scc-jobs.vsix
 ```
-- **Tests**, in WSL or on Linux, from the repo root:
+- **Tests**, in WSL, on Linux or on a Mac, from the repo root:
   - `uv run --group dev python -m pytest`;
   - `node vscode/test/model.test.js`;
   - the VS Code integration test: `node vscode/test/run-local.js` runs it in the VS Code installed on your computer (see the header of `vscode/test/integration.js`).
-- **Continuous integration:** on every push and pull request: pytest (Python 3.11 and 3.13), mypy, the extension's unit tests and `tsc --checkJs`, ruff, shellcheck (every level), actionlint, zizmor, a Windows job, the VS Code integration test, and a macOS job (informational until macOS support lands). The Python dev tools are locked in `uv.lock`, and the other tools pinned to exact versions.
+- **Continuous integration:** on every push and pull request: pytest (Python 3.11 and 3.13), mypy, the extension's unit tests and `tsc --checkJs`, ruff, shellcheck (every level), actionlint, zizmor, a Windows job, the VS Code integration test, a macOS job (macOS 15 and the newest, with macOS's own `/bin/bash` 3.2 and BSD tools), and the VS Code integration test on macOS. The Python dev tools are locked in `uv.lock`, and the other tools pinned to exact versions.
 - **Building:** `uv build`.
 - **Releasing:** set `__version__` in `src/scc_kit/__init__.py`, add a CHANGELOG entry, update the version in the install lines of the README and of the walkthrough's `install-*.md` pages (`…/download/vX.Y.Z/scc_kit-X.Y.Z-py3-none-any.whl`; a test checks them), tag `vX.Y.Z` and push. The release workflow tests and builds with a read-only token, then a second job attests the files' provenance and publishes the release with the wheel, the source archive, the VSIX and `SHA256SUMS`.
 - **The install source** is the release's wheel, `https://github.com/Keenan-Wood/scc-kit/releases/download/v<version>/scc_kit-<version>-py3-none-any.whl`: `INSTALL_SOURCE` in `src/scc_kit/__init__.py`, and the extension's default when `scc.installSource` is empty. It needs no git, it is the file the release workflow attests, and installs never follow the default branch. (Installing from git, `uv tool install git+https://github.com/Keenan-Wood/scc-kit@v<version>`, works too.)

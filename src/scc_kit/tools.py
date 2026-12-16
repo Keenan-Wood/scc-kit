@@ -59,6 +59,8 @@ def find_rsync(setting: str = "", env: Mapping[str, str] | None = None) -> Tool:
     must then be rsync 3; else the first rsync 3 on PATH or in PLACES. Raises ToolError."""
     env = os.environ if env is None else env
     if setting:
+        if not setting.startswith(("/", "~/")):              # never a path relative to a project
+            raise ToolError(f"tools.rsync is {setting}: expected the program's full path")
         path = str(Path(setting).expanduser())
         got = probe(path)
         if got and got[1]:

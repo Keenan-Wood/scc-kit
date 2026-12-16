@@ -48,7 +48,8 @@ def env(tmp_path):
     e = {k: v for k, v in os.environ.items() if not k.startswith("SCC_")}
     e.update(PYTHONPATH=str(SRC), SCC_USER_CONFIG=str(tmp_path / "user" / "config.toml"),
              XDG_CACHE_HOME=str(tmp_path / "cache"), PYTHONIOENCODING="utf-8", HOME=str(tmp_path / "home"),
-             SCC_SSH_G="0")      # never run ssh in tests (ssh -G would also read the real ~/.ssh/config)
+             SCC_SSH_G="0",      # never run ssh in tests (ssh -G would also read the real ~/.ssh/config)
+             SCC_CODE="scc-tests-have-no-code")   # nor VS Code's code command (doctor, extension)
     (tmp_path / "home" / ".ssh").mkdir(parents=True)
     (tmp_path / "home" / ".ssh" / "config").write_text(SSH_CONFIG)
     return e

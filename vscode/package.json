@@ -159,6 +159,14 @@
             "media": { "markdown": "walkthrough/install-linux.md" }
           },
           {
+            "id": "install-macos",
+            "when": "isMac",
+            "completionEvents": ["onCommand:scc.installCli"],
+            "title": "Install the scc command (macOS, preview)",
+            "description": "Homebrew's rsync, then uv and the scc command.\n[Install it](command:scc.installCli)",
+            "media": { "markdown": "walkthrough/install-macos.md" }
+          },
+          {
             "id": "ssh",
             "completionEvents": ["onCommand:scc.doctor"],
             "title": "Set up SSH to the SCC",

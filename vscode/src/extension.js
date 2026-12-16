@@ -329,8 +329,14 @@ async function activate(context) {
       ? vscode.window.createTerminal({ name: 'Install scc (WSL)', shellPath: cli.wslExe() })
       : vscode.window.createTerminal({ name: 'Install scc' });
     term.show();
-    term.sendText('# 1) uv (once), 2) the scc command, 3) the extension. Press Enter to run:', true);
-    term.sendText(`command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh; "$(command -v uv || echo ~/.local/bin/uv)" tool install --force '${source}' && "$(command -v scc || echo ~/.local/bin/scc)" extension install`, false);
+    // macOS: Homebrew's rsync first (Apple's can't do what the kit needs); typed, never run for you
+    const mac = process.platform === 'darwin';
+    // (echo, not a # comment: zsh, macOS's shell, doesn't take comments at its prompt)
+    term.sendText(mac ? "echo '1) rsync from Homebrew, 2) uv (once), 3) the scc command, 4) the extension: press Enter to run the line below'"
+      : "echo '1) uv (once), 2) the scc command, 3) the extension: press Enter to run the line below'", true);
+    const install = `command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh; "$(command -v uv || echo ~/.local/bin/uv)" tool install --force '${source}' && "$(command -v scc || echo ~/.local/bin/scc)" extension install`;
+    term.sendText(mac ? `{ command -v brew >/dev/null || { echo "First install Homebrew (https://brew.sh), then run this again."; false; }; } && brew install rsync && { ${install}; }`
+      : install, false);
   }
 
   async function checkCli() {

@@ -505,7 +505,9 @@ def upgrade_guard_entry(pre: list, entry: dict) -> int:
 
 
 SYNC_FOLDERS = ("dropbox", "onedrive", "google drive", "googledrive", "my drive", "icloud drive",
-                "iclouddrive", "box sync", "pcloud")
+                "iclouddrive", "box sync", "pcloud",
+                # macOS: iCloud Drive's own folder, and where the others keep theirs (File Provider)
+                "mobile documents", "com~apple~clouddocs", "cloudstorage")
 
 
 def sync_folder(path: Path) -> str | None:
@@ -515,6 +517,22 @@ def sync_folder(path: Path) -> str | None:
         if any(low == s or low.startswith(s + " ") or low.startswith(s + "-") for s in SYNC_FOLDERS):
             return part
     return None
+
+
+def maybe_icloud(path: Path, home: Path | None = None, system: str | None = None) -> str | None:
+    """On macOS, ~/Desktop or ~/Documents if `path` is in one: iCloud syncs both when its
+    "Desktop & Documents Folders" option is on, which can't be seen from here (review M-10)."""
+    if (system or sys.platform) != "darwin":
+        return None
+    home = Path.home().resolve() if home is None else home
+    for name in ("Desktop", "Documents"):
+        if Path(path) == home / name or (home / name) in Path(path).parents:
+            return f"~/{name}"
+    return None
+
+
+ICLOUD_CHECK = ("check System Settings > Apple Account > iCloud > iCloud Drive > Desktop & Documents "
+                "Folders; if it's on, move the project elsewhere, e.g. ~/code")
 
 
 def claude_problems(root: Path, cfg) -> list[tuple[str, str, str]]:

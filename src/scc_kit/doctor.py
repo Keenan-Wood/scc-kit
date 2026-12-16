@@ -4,11 +4,12 @@ from __future__ import annotations
 import os
 import platform
 import shutil
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import INSTALL_SOURCE, __version__, config
+from . import INSTALL_SOURCE, __version__, config, tools
 
 # How to install the tools each check needs, by package manager (review L-2)
 PACKAGES: dict[str, tuple[str, dict[str, str]]] = {
@@ -46,11 +47,14 @@ def os_release(path: Path = Path("/etc/os-release")) -> dict[str, str]:
     return out
 
 
-def platform_info(release: Path = Path("/etc/os-release"), wsl: bool | None = None) -> Platform:
-    """Where the kit runs: WSL, a Linux distribution (from os-release), macOS or Windows."""
-    if os.name == "nt":
+def platform_info(release: Path = Path("/etc/os-release"), wsl: bool | None = None,
+                  system: str | None = None) -> Platform:
+    """Where the kit runs: WSL, a Linux distribution (from os-release), macOS or Windows.
+    SYSTEM is a sys.platform value (this machine's by default)."""
+    system = system or ("win32" if os.name == "nt" else sys.platform)
+    if system.startswith("win"):
         return Platform("windows", "Windows", None)
-    if sys.platform == "darwin":
+    if system == "darwin":
         return Platform("macos", f"macOS {platform.mac_ver()[0] or '?'} {platform.machine()}", "brew")
     rel = os_release(release)
     name = rel.get("PRETTY_NAME") or rel.get("NAME") or "unknown distribution"
@@ -71,9 +75,19 @@ def install_hint(plat: Platform, tool: str) -> str:
 
 
 def needed_tools(plat: Platform) -> list[str]:
-    """The local tools: flock locks the task log's rotation (scc-task) on every platform, and in
-    WSL also the keepalive that holds WSL open for Windows-opened folders."""
-    return ["ssh", "rsync", "bash", "flock"]
+    """The local tools found on PATH (rsync is checked on its own: version 3, maybe off PATH).
+    flock only in WSL: the keepalive that holds WSL open for Windows-opened folders needs it;
+    scc-task uses it where it exists and a mkdir lock elsewhere (macOS)."""
+    return ["ssh", "bash", *(["flock"] if plat.kind == "wsl" else [])]
+
+
+def bash_version() -> str:
+    """The first line of `bash --version` for the bash the engine runs (from PATH)."""
+    try:
+        out = subprocess.run(["bash", "--version"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return out.splitlines()[0] if out else ""
 
 
 def run() -> int:
@@ -91,26 +105,31 @@ def run() -> int:
         print(f"  ! {msg}" + (f"\n      {fix}" if fix else ""))
 
     print(f"scc-kit {__version__} (Python {sys.version.split()[0]}, {sys.executable})")
+    root = config.find_root()
+    cfg = config.load(root)
     print("this machine")
     plat = platform_info()
     if plat.kind == "windows":
         fail("running on Windows: the kit runs inside WSL", "open a WSL terminal and run scc there")
     elif plat.kind == "macos":
-        warn(f"platform: {plat.label}: not supported yet",
-             "macOS support is in preparation (scc-kit 1.3.0): use WSL or Linux until then")
+        ok(f"platform: {plat.label} (macOS support is a preview: report problems on GitHub)")
     else:
         ok(f"platform: {plat.label}")
     for tool in needed_tools(plat):
         if shutil.which(tool):
-            ok(f"{tool} found")
+            ok(f"{tool} found" + (f": {bash_version()}" if tool == "bash" and plat.kind != "windows" else ""))
         else:
             fail(f"{tool} not found", install_hint(plat, tool))
+    if plat.kind != "windows":
+        try:                                             # the rsync the engine will run (M-5)
+            found = tools.find_rsync(cfg["tools.rsync"])
+            ok(f"rsync: {found.version} ({found.path})")
+        except tools.ToolError as no_rsync:
+            fail(str(no_rsync), "" if plat.kind == "macos" else install_hint(plat, "rsync"))
     if not shutil.which("uv"):
         warn("uv not found on PATH (needed to install a newer release of the kit)",
              f"curl -LsSf https://astral.sh/uv/install.sh | sh   (installed from {INSTALL_SOURCE})")
 
-    root = config.find_root()
-    cfg = config.load(root)
     print("settings")
     if cfg.user_path.is_file():
         ok(f"your defaults: {cfg.user_path}")
@@ -207,12 +226,16 @@ def run() -> int:
         from .cli import _ver, stamp_of
         stamp = stamp_of(root)
         if str(cfg["remote_dir"]).startswith("/restricted/"):
-            from .init import sync_folder
+            from .init import ICLOUD_CHECK, maybe_icloud, sync_folder
             synced = sync_folder(root)
             if synced:                                   # review S2-1
                 warn(f"this project is in {synced}, a cloud-synced folder: results and logs fetched from "
                      "/restricted/ carry the input's classification (Confidential) and would be copied to "
                      "that cloud service", "move the project out of the synced folder, or keep fetch_dirs to logs")
+            elif icloud := maybe_icloud(root):           # macOS (review M-10)
+                warn(f"this project is in {icloud}, which iCloud copies to its servers if its "
+                     "Desktop & Documents option is on: results fetched from /restricted/ would go with it",
+                     ICLOUD_CHECK)
         if stamp is None:
             fail("the scc-jobs skill (.claude/skills/scc-jobs/) is missing", "scc init")
         elif _ver(stamp) < _ver(__version__):
@@ -236,7 +259,8 @@ def run() -> int:
     if state == "ok":
         ok(f"extension SCC Jobs {ver}")
     elif state == "no-code":
-        warn("VS Code's `code` command not found here; can't check the extension")
+        warn("VS Code's `code` command not found here; can't check the extension (scc extension install needs it)",
+             "in VS Code: Command Palette > Shell Command: Install 'code' command in PATH" if plat.kind == "macos" else "")
     elif state == "outdated":
         warn(f"extension {ver} is older than the kit ({__version__})", "scc extension install")
     else:

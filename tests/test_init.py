@@ -333,3 +333,12 @@ def test_sync_folders_are_recognised():
     assert sync_folder(Path("/mnt/c/Users/me/Dropbox/lab/proj")) == "Dropbox"
     assert sync_folder(Path("/mnt/c/Users/me/OneDrive - Boston University/proj")) == "OneDrive - Boston University"
     assert sync_folder(Path("/home/me/code/proj")) is None
+    # macOS (M-10): iCloud Drive, the File Provider folders, and Desktop & Documents if iCloud has them
+    assert sync_folder(Path("/Users/me/Library/Mobile Documents/com~apple~CloudDocs/proj")) == "Mobile Documents"
+    assert sync_folder(Path("/Users/me/Library/CloudStorage/OneDrive-BU/proj")) == "CloudStorage"
+    from scc_kit.init import maybe_icloud
+    home = Path("/Users/me")
+    assert maybe_icloud(home / "Documents" / "lab" / "proj", home, "darwin") == "~/Documents"
+    assert maybe_icloud(home / "Desktop" / "proj", home, "darwin") == "~/Desktop"
+    assert maybe_icloud(home / "code" / "proj", home, "darwin") is None
+    assert maybe_icloud(home / "Documents" / "proj", home, "linux") is None

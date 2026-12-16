@@ -1,7 +1,7 @@
 [project]
 name = "scc-kit"
 dynamic = ["version"]
-description = "Prepare, submit and track BU SCC batch jobs from WSL and VS Code"
+description = "Prepare, submit and track BU SCC batch jobs from WSL, Linux, macOS and VS Code"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -9,6 +9,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Keenan Wood" }]
 dependencies = ["tomlkit>=0.12"]   # comment- and layout-preserving edits of settings files
 classifiers = [
+    "Operating System :: MacOS",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
 ]

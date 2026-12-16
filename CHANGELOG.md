@@ -1,9 +1,14 @@
 # Changelog
 
-## 1.3.0 (in progress)
+## 1.3.0
 
-macOS (preview), so far: the engine and the guard on macOS's own bash and tools, and rsync 3.
+macOS, as a preview: the kit runs on a Mac with its own bash and tools, plus Homebrew's rsync. CI tests it on macOS 15 and 26 (Apple Silicon); validation on real Macs is under way (`docs/macos-testing.md`). Nothing changes on Windows or Linux.
 
+- **Installing on a Mac:** Homebrew, `brew install rsync`, uv and the release wheel (README, Install, macOS). The walkthrough has a macOS step, and the extension's **Install the scc Command** types `brew install rsync` first (it says to install Homebrew if it isn't there).
+- **`scc doctor` on macOS:** the platform ("macOS 26.1 arm64"), the bash the engine runs, the rsync the engine runs (now on every platform: version 3 or the fix), Homebrew hints, and a warning when VS Code's `code` command can't be found. `flock` is asked for only in WSL.
+- **VS Code's `code` command** is found inside VS Code's app on macOS when it isn't on PATH (for `scc extension install`).
+- **iCloud:** projects in iCloud Drive or in macOS's CloudStorage folders (OneDrive, Google Drive, Dropbox) count as cloud-synced; a `/restricted/` project in `~/Desktop` or `~/Documents` gets a warning to check iCloud's Desktop & Documents option.
+- **Durable writes on macOS** flush the drive's cache too (`F_FULLFSYNC`).
 - **The engine and the Claude Code guard run on macOS's `/bin/bash` 3.2 and BSD tools,** and still the same under bash 5 and GNU tools:
   - no bash 4 syntax (case conversion, `mapfile`); possibly empty arrays written so `set -u` accepts them under bash 3.2;
   - `timeout`, `sha256sum` and `flock` used where they exist, with fallbacks: a watchdog for the session check (a live SSH session was closed by every command), `shasum -a 256` (the same env keys), a `mkdir` lock for the task log (a stale one, left by a killed task, is cleared after a minute);
@@ -12,7 +17,8 @@ macOS (preview), so far: the engine and the guard on macOS's own bash and tools,
   - the guard parses commands up to 24 KB in full under bash 3.2 (64 KB under bash 4 and later): bash 3.2 is slower, and the hook has 30 s.
 - **rsync 3 or later is required, and the kit finds it** (`scc_kit/tools.py`): the new setting `tools.rsync` (or `SCC_TOOLS_RSYNC`), then `rsync` on PATH, then Homebrew's and MacPorts' folders. A macOS login shell puts Apple's rsync first; it rejects the uploads' `-s`. Without rsync 3, every command that runs rsync (preview, submit, session, queue, fetch, cancel) stops before contacting the SCC: "Apple's rsync can't do this: brew install rsync". `tools.rsync` is yours only: a project's settings file can't set it.
 - **Tests:** a healthy and a hung SSH session (the watchdog), local envs and macOS metadata kept home, the env key equal to the lockfile's SHA-256, the rsync search and refusals. The `scc-env` tests run on Linux only: `scc-env` runs on the SCC.
-- **CI:** the macOS job reports its results as annotations (readable without a GitHub sign-in), and probes macOS's own rsync (refused) and Homebrew's (found).
+- **CI:** the macOS job is required now; it reports its results as annotations (readable without a GitHub sign-in), probes macOS's own rsync (refused) and Homebrew's (found), and records the guard's time on long commands. A new job runs the VS Code integration test on macOS.
+- **For testers:** `docs/macos-testing.md`, a checklist for a first sitting on a real Mac, and a matching issue template (**macOS validation**).
 - **The guard reads long commands in time under bash 3.2:** there it undoes the command's JSON escapes with awk, which makes the same replacements in linear time (bash 3.2's `${s//a/b}` is quadratic: a 64 KB command took over 30 s on macOS, the hook's whole time).
 - **Developing:** this repository's own hook (`.claude/hooks/dev-guard.sh`) runs the guard without prompts: its blocks stand, and what it would ask about is blocked too. For live testing, `.claude/full-guard` switches it to the full guard (CLAUDE.md).
 

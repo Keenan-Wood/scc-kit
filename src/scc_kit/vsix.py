@@ -99,9 +99,14 @@ def in_wsl() -> bool:
     return common()
 
 
-def code_cmd() -> list[str] | None:
+# macOS: VS Code's own `code`, on PATH only after "Shell Command: Install 'code' command in PATH"
+MAC_CODE = ("/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
+            "~/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code")
+
+
+def code_cmd(system: str | None = None) -> list[str] | None:
     """The VS Code CLI as an argument list, or None. In WSL: Windows VS Code (through cmd.exe),
-    which also serves folders opened through WSL."""
+    which also serves folders opened through WSL. On macOS, VS Code's own when PATH has none."""
     if os.environ.get("SCC_CODE"):
         cmd = shlex.split(os.environ["SCC_CODE"])
         exe = shutil.which(cmd[0])
@@ -109,7 +114,14 @@ def code_cmd() -> list[str] | None:
     if in_wsl():
         return ["cmd.exe", "/d", "/c", "code"] if shutil.which("cmd.exe") else None
     c = shutil.which("code")
-    return [c] if c else None
+    if c:
+        return [c]
+    if (system or sys.platform) == "darwin":
+        for place in MAC_CODE:
+            place = os.path.expanduser(place)
+            if os.access(place, os.X_OK):
+                return [place]
+    return None
 
 
 def _via_cmd(code: list[str]) -> bool:

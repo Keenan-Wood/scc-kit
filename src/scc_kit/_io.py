@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sys
 import tempfile
 from pathlib import Path
 
@@ -38,6 +39,10 @@ def atomic_write(path: Path | str, text: str, durable: bool = True) -> None:
             if durable:
                 f.flush()
                 os.fsync(f.fileno())
+                if sys.platform == "darwin":       # macOS's fsync leaves it in the drive's cache (M-19)
+                    import fcntl
+                    with contextlib.suppress(OSError):
+                        fcntl.fcntl(f.fileno(), fcntl.F_FULLFSYNC)
         with contextlib.suppress(OSError):
             os.chmod(tmp, mode)
         os.replace(tmp, path)

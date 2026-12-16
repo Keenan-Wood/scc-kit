@@ -376,8 +376,12 @@ def load(root: Path | None, env: Mapping[str, str] | None = None) -> Config:
         problem = check(key, v)
         if problem:
             cfg.errors.append(f"{cfg.origins[key]}: {key}: {problem}")
-    for key in USER_ONLY:
-        if cfg.origins[key].startswith("project "):
+    for key in USER_ONLY:                   # never used from a project's file, or when invalid
+        if cfg.origins[key].startswith("project ") or check(key, cfg.values[key]):
+            bad = cfg.origins[key].startswith("project ")
+            cfg.values[key], cfg.origins[key] = KEYS[key].default, "default"
+            if not bad:
+                continue                    # (its check() error is already listed)
             cfg.errors.append(f"{cfg.origins[key]}: {key} can be set only in your own settings: a project's "
                               f"settings can't choose a program the kit runs. Remove it from that file (your own: "
                               f"scc config set --user {key} PATH)")

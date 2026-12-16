@@ -53,9 +53,11 @@ async function run() {
   check('CLI version check and settings read', c.includes('--version') && c.includes('config show --json'), c.join(' | '));
 
   // the watcher is restarted for the active job with a stale heartbeat (once), with a keepalive
-  c = await waitFor(x => x.includes('watch --start'));
+  // (both are started at once, as separate processes: their lines reach the file in either order)
+  const win = process.platform === 'win32';
+  c = await waitFor(x => x.includes('watch --start') && (!win || x.includes('keepalive')));
   check('watcher auto-start', c.filter(x => x === 'watch --start').length === 1, c.join(' | '));
-  if (process.platform === 'win32') check('keepalive before the watcher (Windows window)', c.includes('keepalive'));
+  if (win) check('keepalive with the watcher (Windows window)', c.includes('keepalive'), c.join(' | '));
 
   // provided tasks (no tasks.json)
   const tasks = await vscode.tasks.fetchTasks({ type: 'scc' });
