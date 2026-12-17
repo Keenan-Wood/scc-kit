@@ -53,15 +53,17 @@ job_digest() { # SCRIPT -> a short hash of the script and the TASKS/UNITS file i
   sha256 "${files[@]}" | sha256 - | cut -c1-16
 }
 
-plain_remote_dir() { # DIR: only plain path characters under the project spaces, no '..'
-  [[ $1 =~ ^/(projectnb|restricted|project)/[A-Za-z0-9._+/-]+$ && /$1/ != */../* && /$1/ != */./* && $1 != *//* ]]
+plain_remote_dir() { # DIR: only plain path characters under the spaces jobs may use, no '..'
+  # (the roots are config.REMOTE_ROOTS'; tests/test_remote_commands.py keeps the two lists alike)
+  [[ $1 =~ ^/(project|projectnb|projectnb2|projectnb3|restricted|rproject|rprojectnb|rprojectnb2|ad|usr|usr1|usr2|usr3|usr4)/[A-Za-z0-9._+/-]+$ \
+     && /$1/ != */../* && /$1/ != */./* && $1 != *//* ]]
 }
 
 remote_dir_ok() { # REMOTE_DIR reaches remote commands: only plain path characters, no '..'
   # (the scc command checks this too; this guards the engine on its own)
   [[ -n ${REMOTE_DIR:-} ]] || die "remote_dir isn't set: scc config set remote_dir /projectnb/LAB/YOU/PROJECT"
   plain_remote_dir "$REMOTE_DIR" \
-    || die "remote_dir '$REMOTE_DIR' must be a plain path under /projectnb, /project or /restricted (letters, digits, . _ + - /)"
+    || die "remote_dir '$REMOTE_DIR' must be a plain path under a project space (/projectnb, /project, ...), /restricted or a home directory (letters, digits, . _ + - /)"
 }
 
 fetch_dirs() { # FETCH_DIRS as an array, without glob expansion
@@ -129,6 +131,20 @@ refresh_cluster() { # force|stale: your quota rules and GPU totals, reduced on t
       | "$SCC_PY" -m scc_kit.cluster save; then
     warn "couldn't refresh the cluster snapshot (your limits, GPU totals); the checks use the last one"
   fi
+}
+
+quota_check() { # remote_dir's storage quota (pquota, or quota -s in a home directory) against
+  # the upload and the job's expected results (# SCC-RESULTS), before the confirmation; uses
+  # UPLOAD_BYTES and RESULTS_BYTES. Prints the quota line; status 3 if the job may not fit, 4 if
+  # the SCC didn't answer.
+  # Advisory: what fails here prints "not checked" and never stops a submit by itself.
+  local name body out rc=0
+  name=$("$SCC_PY" -m scc_kit.quota name "$REMOTE_DIR" 2>/dev/null) || name=""
+  body=$("$SCC_PY" -m scc_kit.quota remote-script) || return 0
+  out=$(remote_bash "$body" "$REMOTE_DIR" "$name" 2>/dev/null) || true
+  printf '%s\n' "$out" | "$SCC_PY" -m scc_kit.quota report --remote-dir "$REMOTE_DIR" \
+    --upload "${UPLOAD_BYTES:-0}" --results "${RESULTS_BYTES:-}" || rc=$?
+  return "$rc"
 }
 
 queue_check() { # qstat; update the job record; record qacct and fetch for jobs that left
@@ -227,20 +243,39 @@ case "${1:-}" in
   --precheck)
     # Step 1 of submitting from VS Code: the full local check. On success its key points
     # go to .scc/submit-check.json, which the extension shows in its confirmation picker;
-    # on Submit it runs step 2 (--yes).
+    # on Submit it runs step 2 (--yes). With an SCC session open, remote_dir's quota is checked
+    # here too, through that session only (never a new connection: no password or Duo prompt in
+    # this terminal); without one, step 2 checks it once you're logged in, and asks you again if
+    # the job may not fit.
     shift; mkdir -p .scc; rm -f .scc/submit-check.json
     record_ok
     # the digest of what is checked, taken before the check: an edit made while it runs
     # then doesn't match at --yes (review E2-13)
     digest=$(job_digest "${1:-}")
-    tmp=$(mktemp)
-    set +e; bash "$SCC_ENGINE/scc-preview" "${1:-}" 2>&1 | tee "$tmp"; rc=${PIPESTATUS[0]}; set -e
+    tmp=$(mktemp); facts=$(mktemp)
+    set +e; SCC_FACTS=$facts bash "$SCC_ENGINE/scc-preview" "${1:-}" 2>&1 | tee "$tmp"; rc=${PIPESTATUS[0]}; set -e
+    quota=0
     if (( rc == 0 )); then
-      "$SCC_PY" - "${1:-}" "$tmp" .scc/submit-check.json "$digest" <<'PY'
+      while IFS= read -r line; do
+        if [[ $line =~ ^(UPLOAD_BYTES|RESULTS_BYTES)=([0-9]*)$ ]]; then
+          printf -v "${BASH_REMATCH[1]}" '%s' "${BASH_REMATCH[2]}"
+        fi
+      done < "$facts"
+      if plain_remote_dir "${REMOTE_DIR:-}" && ssh -O check "$SCC_HOST" 2>/dev/null; then
+        scc_session_ok                  # (closes a dead one)
+      fi
+      if plain_remote_dir "${REMOTE_DIR:-}" && ssh -O check "$SCC_HOST" 2>/dev/null; then
+        SSH_OPTS+=(-o BatchMode=yes)
+        set +e; quota_check 2>&1 | tee -a "$tmp"; qrc=${PIPESTATUS[0]}; set -e
+        (( qrc == 4 )) || quota=1
+      else
+        echo " quota: checked once you confirm, before anything is uploaded (no SCC session open now)" | tee -a "$tmp"
+      fi
+      "$SCC_PY" - "${1:-}" "$tmp" .scc/submit-check.json "$digest" "$quota" <<'PY'
 import json, os, sys, time
-script, out, dst, digest = sys.argv[1:5]
+script, out, dst, digest, quota = sys.argv[1:6]
 keep = (" SUMMARY", " project", " array", " single job", " GPUs", " expected", " upload set",
-        " + SCC-INCLUDE", " python env", " pool")
+        " + SCC-INCLUDE", " python env", " pool", " results", " quota")
 points, warnings = [], []
 for line in open(out, encoding="utf-8", errors="replace"):
     line = line.rstrip("\n")
@@ -251,15 +286,15 @@ for line in open(out, encoding="utf-8", errors="replace"):
 with open(dst, "w", encoding="utf-8") as f:
     json.dump({"script": script.replace(chr(92), "/"), "at": time.time(),
                "to": os.environ.get("SCC_HOST", "") + ":" + os.environ.get("REMOTE_DIR", ""),
-               "digest": digest,
+               "digest": digest, "quota": quota == "1",
                "points": points, "warnings": warnings}, f, ensure_ascii=False)
 PY
       echo "→ confirm in the picker at the top of VS Code (or in a terminal: scc submit '${1:-}')"
     fi
-    rm -f "$tmp"; exit "$rc";;
+    rm -f "$tmp" "$facts"; exit "$rc";;
 esac
 
-yes=0
+yes=0 quota_later=0
 if [[ ${1:-} == --yes ]]; then yes=1; shift; fi   # confirmed already (VS Code picker)
 remote_dir_ok                       # before anything reaches the SCC
 if (( yes )); then
@@ -285,11 +320,12 @@ elif not digest or d.get("digest") != digest:
 elif not isinstance(d.get("at"), (int, float)) or time.time() - d["at"] > max_age:
     print("stale")
 else:
-    print("ok")
+    print("ok" if d.get("quota") is True else "ok quota-later")
 PY
   )
   case $verdict in
     ok) ;;
+    "ok quota-later") quota_later=1;;   # no session at the check: the quota is checked below
     changed) die "${1:-} changed after it was checked: check it again (SCC: Submit Job Script); job not submitted";;
     other\ *) die "the last check was of ${verdict#other }, not ${1:-}: check ${1:-} first (scc submit without --yes asks you itself); job not submitted";;
     stale) die "the check of ${1:-} is too old to confirm: check it again; job not submitted";;
@@ -306,6 +342,13 @@ fi
 scc_session_ok                      # a dead session would hang the next ssh ~15 min
 # shellcheck disable=SC2016  # the script's $ are for the SCC's bash
 echo " current jobs: $(remote_bash 'qstat -u "$USER" | awk "NR > 2 { print \$1 }" | sort -u | wc -l')"
+if (( ! yes || quota_later )); then
+  qrc=0; quota_check || qrc=$?
+  if (( yes && qrc == 3 )); then        # confirmed in VS Code before the quota was known
+    read -rp "It may not fit in the quota (above). Submit anyway? [y/N] " ok < /dev/tty || ok=""
+    [[ $ok == [yY] ]] || die "not submitted: free space in $REMOTE_DIR first, or have the job keep less"
+  fi
+fi
 if (( ! yes )); then
   read -rp "Copy project to $SCC_HOST:$REMOTE_DIR and submit? [y/N] " ok < /dev/tty
   [[ $ok == [yY] ]] || die "cancelled"

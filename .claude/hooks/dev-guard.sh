@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # This repository's guard while developing the kit (registered in .claude/settings.json).
-# The kit's own guard (src/scc_kit/data/templates/scc-guard.sh) runs unchanged. Its blocks stand;
+# The kit's own guard (src/scc_kit/data/templates/scc-guard.sh) runs unchanged, in its strict
+# mode (SCC_GUARD_STRICT=1: every ask, whatever your guard.strict setting). Its blocks stand;
 # its "ask" answers (commands it can't fully read, and every PowerShell command that names an
 # SCC command) become blocks too, with its reason for Claude, and so does any failure of the
 # guard: no prompts while developing, and nothing let through that it would stop or ask about.
@@ -10,7 +11,7 @@
 # `scc init` (a scratch project set up that way shows it exactly as they do).
 guard=${CLAUDE_PROJECT_DIR:-.}/src/scc_kit/data/templates/scc-guard.sh
 if [[ -e ${CLAUDE_PROJECT_DIR:-.}/.claude/full-guard ]]; then exec bash "$guard"; fi
-out=$(bash "$guard")
+out=$(SCC_GUARD_STRICT=1 bash "$guard")   # strict: every ask (users' default asks fewer)
 rc=$?
 if (( rc == 2 )); then exit 2; fi    # blocked (the reason is on stderr)
 if (( rc != 0 )); then

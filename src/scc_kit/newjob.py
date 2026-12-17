@@ -51,6 +51,8 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
     s.add_argument("--h-rt", metavar="H:MM:SS")
     s.add_argument("--include", action="append", default=[], help="an ignored input the calls read")
     s.add_argument("--module", action="append", default=[], help="a module to load (repeat)")
+    s.add_argument("--results", metavar="SIZE",
+                   help="what the job leaves on the SCC in all, e.g. 2G (checked against the quota at submit)")
     s.add_argument("--summary")
     s.add_argument("--description")
     o = p.add_argument_group("other")
@@ -120,7 +122,7 @@ def spec_from_flags(root: Path, a: argparse.Namespace) -> tuple[Path, str]:
             raise jobgen.SpecError(f"--grid {g!r}: expected NAME=VALUES, e.g. seed=0:10 or phi=0.1,0.2")
         params[k] = jobgen.parse_values(v)
     settings = {}
-    for key in ("minutes", "max_minutes", "cores", "gpus", "kind", "h_rt", "summary", "description"):
+    for key in ("minutes", "max_minutes", "cores", "gpus", "kind", "h_rt", "results", "summary", "description"):
         v = getattr(a, key)
         if v is not None:
             settings[key] = int(v) if isinstance(v, float) and v.is_integer() else v

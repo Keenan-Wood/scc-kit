@@ -227,7 +227,7 @@ def run() -> int:
                  f"check them in {cfg.project_path}; remove the ones you didn't set")
         from .cli import _ver, stamp_of
         stamp = stamp_of(root)
-        if str(cfg["remote_dir"]).startswith("/restricted/"):
+        if config.is_restricted(cfg["remote_dir"]):
             from .init import ICLOUD_CHECK, maybe_icloud, sync_folder
             synced = sync_folder(root)
             if synced:                                   # review S2-1
@@ -254,6 +254,20 @@ def run() -> int:
         if not probs:
             ok("permission rules and the guard hook are in place")
         print(f"  · they apply when Claude Code starts in {root} (not in jobs/ or a parent folder)")
+        from .config import user_value
+        from .init import windows_guard_copy_state
+        mine = user_value("guard.strict")               # (yours alone: no project file or variable)
+        strict = bool(mine)
+        if strict:
+            print("  · the guard is strict: it asks you whenever it can't tell whether a command reaches the "
+                  "SCC (relaxed: scc config set --user guard.strict false)")
+        else:
+            print("  · the guard is relaxed: it asks you only when a command names one that reaches the SCC "
+                  "(strict, every ask: scc config set --user guard.strict true)")
+        copy = windows_guard_copy_state()               # in WSL: for folders opened in Windows
+        if copy is not None and mine is not None and copy != strict:
+            warn(f"for folders opened in Windows the guard is {'strict' if copy else 'relaxed'}, not as your "
+                 f"settings say", f"scc config set --user guard.strict {'true' if strict else 'false'}")
 
     print("VS Code")
     from .vsix import OLD_KEYBINDINGS_FIX, by_hand, describe_old_keybindings, old_task_keybindings, status

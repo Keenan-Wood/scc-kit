@@ -33,12 +33,23 @@ def test_frontmatter_follows_the_skills_rules():
     assert "Never run ssh" in body and "scc-guard.sh" in body
 
 
+def anchor(heading: str) -> str:
+    """A Markdown heading's anchor, as GitHub and VS Code make it."""
+    return re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-")
+
+
 def test_every_linked_file_exists_and_no_placeholders_are_left():
     text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
     links = re.findall(r"\]\(([^)]+)\)", text)
     assert links
+    links = [ln.split("#")[0] for ln in links]
     for link in links:
         assert (SKILL / link).exists(), link
+    for f in SKILL.rglob("*.md"):                       # links with #anchors, in every file
+        for target, frag in re.findall(r"\]\(([^)#]*)#([^)]+)\)", f.read_text(encoding="utf-8")):
+            doc = (f.parent / target) if target else f
+            heads = re.findall(r"^#+ (.+)$", doc.read_text(encoding="utf-8"), re.MULTILINE)
+            assert frag in {anchor(h) for h in heads}, (f.name, target, frag)
     for f in SKILL.rglob("*"):
         if f.is_file() and f.name != "SKILL.md":
             assert "@@" not in f.read_text(encoding="utf-8"), f

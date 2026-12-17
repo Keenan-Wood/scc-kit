@@ -12,15 +12,15 @@ metadata:
 # SCC jobs with scc-kit
 
 ## Rules (always)
-The user submits every job. Never run ssh, scp, sftp, rsync, qsub, qdel, or the `scc` commands that contact the SCC or change the job record: `scc submit`, `session`, `queue`, `fetch`, `cancel`, `watch`, `task`, `keepalive`, `cluster`, `init`, `extension`, `config set`, `config edit`, by any path or launcher (`python -m scc_kit`, `uv run`, `uvx`, `wsl`, `bash -c`), and never write code that calls them. The user runs these: suggest the exact command instead. A hook (`.claude/hooks/scc-guard.sh`) blocks them when Claude Code was started in the project folder, but the rule holds whether or not it is active (a session started in a subfolder has the skill without the hook); never look for ways around it. If a job looks obsolete, give the user its ID to cancel.
+The user submits every job. Never run ssh, scp, sftp, rsync, qsub, qdel, or the `scc` commands that contact the SCC or change the job record: `scc submit`, `session`, `queue`, `fetch`, `cancel`, `watch`, `task`, `keepalive`, `cluster`, `init`, `extension`, `config set`, `config edit`, by any path or launcher (`python -m scc_kit`, `uv run`, `uvx`, `wsl`, `bash -c`), and never write code that calls them. The user runs these: suggest the exact command instead. A hook (`.claude/hooks/scc-guard.sh`) blocks them when Claude Code was started in the project folder, but the rule holds whether or not it is active (a session started in a subfolder has the skill without the hook); never look for ways around it, and never change how strictly it checks (`guard.strict`, the user's setting, and its copy `~/.config/scc/guard-strict` in the Windows profile). If a job looks obsolete, give the user its ID to cancel.
 
 ## Workflow
 1. **Local or SCC?** Run it on the SCC when it would take more than about 45 minutes locally, or needs a GPU or many runs.
 2. **Read the limits:** `scc config` (no permission prompt). Use its values (`project`, `limits.*`, `job.*`), not guesses.
-3. **Write the job:** a spec `jobs/NAME.py` ([reference/spec.md](reference/spec.md), [examples/](examples/)). Hand-write a script only when a spec can't express the work: `scc new NAME --template array|single|pool`, then follow [reference/rules.md](reference/rules.md).
+3. **Write the job:** a spec `jobs/NAME.py` ([reference/spec.md](reference/spec.md), [examples/](examples/)). Hand-write a script only when a spec can't express the work: `scc new NAME --template array|single|pool`, then follow [reference/rules.md](reference/rules.md). Have it keep only the results the user needs, in compact files, and estimate their total size (`results="2G"`; [reference/data-and-uploads.md](reference/data-and-uploads.md#results-keep-them-small)).
 4. **Generate:** `scc new jobs/NAME.py` (Claude Code asks the user first: it runs the spec). If the time per call is unknown, make a pilot first: `--pilot`, then `--from-pilot` once the user has run and fetched it.
-5. **Check:** `scc preview jobs/NAME.sh` (asks first). Fix every `✗`; consider every `!`, and the upload size.
-6. **Hand over:** give the script path, the job type, tasks, h_rt and EXPECT from the preview, and the command for the user: `scc submit jobs/NAME.sh` (or Ctrl+Alt+S in VS Code).
+5. **Check:** `scc preview jobs/NAME.sh` (asks first). Fix every `✗`; consider every `!`, the upload size and the results estimate.
+6. **Hand over:** give the script path, the job type, tasks, h_rt and EXPECT from the preview, the expected size of the results, and the command for the user: `scc submit jobs/NAME.sh` (or Ctrl+Alt+S in VS Code).
 
 ## Choosing the job type (`scc new` applies this)
 - Many independent runs of similar length: an **array** (each task 10 to 60 minutes).
@@ -33,6 +33,6 @@ The user submits every job. Never run ssh, scp, sftp, rsync, qsub, qdel, or the 
 - [reference/rules.md](reference/rules.md): required directives, h_rt, cores and the SCC's limits, for hand-written scripts.
 - [reference/gpu.md](reference/gpu.md): before requesting any GPU.
 - [reference/pools-and-checkpoints.md](reference/pools-and-checkpoints.md): pools, claims, deadlines, resuming long work.
-- [reference/data-and-uploads.md](reference/data-and-uploads.md): what data may go to the SCC, `.sccignore`, `SCC-INCLUDE`, Python environments.
+- [reference/data-and-uploads.md](reference/data-and-uploads.md): what data may go to the SCC, `.sccignore`, `SCC-INCLUDE`, keeping results small, the quota, Python environments.
 - [reference/status-and-sizing.md](reference/status-and-sizing.md): job status, logs, failures, sizing a job from finished ones, the cluster snapshot.
 - [examples/](examples/): `cpu_sweep.py`, `uneven_pool.py`, `gpu_train.py`, specs `scc new` accepts once copied to `jobs/` and pointed at real functions.

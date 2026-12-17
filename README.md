@@ -99,7 +99,7 @@ macOS 15 and later on Apple Silicon is tested in CI; Intel Macs should work but 
 
 3. **The scc command and the extension,** from a GitHub release (the newest is on the [Releases](https://github.com/Keenan-Wood/scc-kit/releases) page):
    ```bash
-   uv tool install https://github.com/Keenan-Wood/scc-kit/releases/download/v1.3.1/scc_kit-1.3.1-py3-none-any.whl
+   uv tool install https://github.com/Keenan-Wood/scc-kit/releases/download/v1.3.2/scc_kit-1.3.2-py3-none-any.whl
    scc extension install          # the matching SCC Jobs extension, into VS Code
    scc doctor                     # checks the tools, the SSH block and the rest
    ```
@@ -141,9 +141,9 @@ Running `scc init` again is safe. It changes nothing that is already current, an
 2. **Look at it.** Open `jobs/NAME.sh` (generated) or the spec. `scc preview jobs/NAME.sh` runs the full check locally and shows what would be uploaded.
 3. **Submit.** With the script or spec open, press **Ctrl+Alt+S** (Control+Option+S on a Mac; it works only on `jobs/*.sh` and `jobs/*.py`), or click the cloud button in the editor title. The confirmation picker shows where the project goes and starts on **Don't submit**: choose **Submit** to send it.
    - **Check:** runs in a terminal. If anything fails, the terminal stays open and nothing is submitted.
-   - **Picker:** at the top of VS Code it shows the key points (project, h_rt, array size and cores, GPUs, expected time, upload size) and any warnings, with **Submit** and **Don't submit**.
+   - **Picker:** at the top of VS Code it shows the key points (project, h_rt, array size and cores, GPUs, expected time, upload size, expected results, the [storage quota](#storage-quota)) and any warnings, with **Submit** and **Don't submit**.
    - **Submit:** uploads the project with rsync and runs `qsub`. If the SSH session is closed, that terminal asks for your password and Duo.
-   - **From a terminal:** `scc submit jobs/NAME.sh` asks y/N after the check instead.
+   - **From a terminal:** `scc submit jobs/NAME.sh` asks y/N after the check instead, with the quota shown just above.
 4. **Follow it.** The status bar shows progress (e.g. `sweep 12/40 · ~18m`). Click it for the job list and logs; hover for details. **SCC: Open Dashboard** gives a page with every task.
 5. **Results** come back to `results/` and `logs/` by themselves when the job leaves the queue. **SCC: Fetch Results** (`scc fetch`) does it at any time.
 
@@ -267,7 +267,8 @@ Any setting can go in either file. The "usual home" below is only where `scc ini
 | `job.mem_per_core` | `""` | your defaults | memory per core for generated jobs, e.g. `"4G"` (empty: SCC default) |
 | `job.target_minutes` | `30` | your defaults | how long each array task of a generated job should run (10–60) |
 | `tools.rsync` | `""` | your defaults only | the rsync to run, version 3 or later, as a full path (empty: the first rsync 3 on PATH or in Homebrew's folders) |
-| `remote_dir` | `""` | project | where this project is mirrored on the SCC: a plain path under /projectnb, /project or /restricted (letters, digits, `. _ + - /`) |
+| `guard.strict` | `false` | your defaults only | Claude Code's guard asks you whenever it can't tell whether a command reaches the SCC (false: only when the command names one) |
+| `remote_dir` | `""` | project | where this project is mirrored on the SCC: a plain path (letters, digits, `. _ + - /`) under a project space (/project, /projectnb, /projectnb2, /projectnb3), a restricted one (/restricted, /rproject, /rprojectnb, /rprojectnb2) or a home directory (/usr, /usr1 to /usr4, /ad) |
 | `job_name` | `""` | project | default job name (-N) for this project |
 | `fetch_dirs` | `["results", "logs"]` | project | top-level folders copied back from the SCC (and never uploaded); no spaces, `.` or `..` |
 | `python_env` | `"auto"` | project | auto: build the SCC Python env from uv.lock at submit; none: never |
@@ -275,7 +276,7 @@ Any setting can go in either file. The "usual home" below is only where `scc ini
 | `upload_warn_mb` | `500` | project | warn when the upload set is larger than this |
 | `resume_exit` | `3` | project | exit status meaning "saved its work, resubmit to continue" (0 = off) |
 
-`host`, `project`, `require_buyin` and `limits.*` are yours: if a project's own settings file sets them (for example a repository you cloned), every command that reaches the SCC says so, and `scc doctor` lists them. `tools.rsync` names a program the kit runs, so a project's settings file can't set it at all: every command refuses it there.
+`host`, `project`, `require_buyin` and `limits.*` are yours: if a project's own settings file sets them (for example a repository you cloned), every command that reaches the SCC says so, and `scc doctor` lists them. `tools.rsync` names a program the kit runs, and `guard.strict` sets how Claude Code's guard checks commands ([Claude Code](#claude-code)), so a project's settings file can't set either: every command refuses them there.
 
 Raise `limits.max_hrt` only after checking your buy-in group's time limits. The SCC's own limits apply whatever it says: h_rt up to 720 hours on shared nodes and 48 hours for GPU jobs, and most buy-in nodes run other groups' jobs only up to 12 hours.
 
@@ -320,6 +321,7 @@ These are what `scc new` applies and what the check enforces. Follow them when y
   - `-pe omp N` with N from 1 to 28, 32 or 36 (RCS recommends 1–4, 8, 16, 28 or 36), and code that uses no more than N cores (`OMP_NUM_THREADS=$NSLOTS`): the SCC stops jobs that use more processors than they requested;
   - h_rt ≈ 1.5 × the expected time + 15 min;
   - the `# SUMMARY:`, `# EST:`, `# EXPECT: H:MM:SS` and `# DESCRIPTION:` lines (the dashboard shows the description);
+  - `# SCC-RESULTS: SIZE`, the total the job leaves on the SCC (`results=` in a spec; [Storage quota](#storage-quota));
   - a final newline and LF line endings.
 
 **What the check enforces:**
@@ -336,7 +338,8 @@ These are what `scc new` applies and what the check enforces. Follow them when y
 - the pool checks ([below](#what-the-check-step-adds-for-pools));
 - `.sccignore` without `!` lines or CRLF;
 - `# SCC-INCLUDE:` paths that exist, aren't inside `results/` or `logs/`, and aren't credentials or keys;
-- a `remote_dir` under `/restricted/` only with a host that connects to `scc4.bu.edu` (see [Data on the SCC](#data-on-the-scc)).
+- a `# SCC-RESULTS:` size it can read (`500M`, `2G`, `1.5T`);
+- a `remote_dir` in a restricted space (`/restricted/`, `/rproject…`) only with a host that connects to `scc4.bu.edu` (see [Data on the SCC](#data-on-the-scc)).
 
 It can't check that array tasks run at least 10 minutes. That depends on your time estimate, which the `# EST:` line shows on the confirmation screen.
 
@@ -453,7 +456,7 @@ Work that could run past h_rt, or that needs more than 12 hours in total, should
 
 Submitting copies the project to the SCC, so its data must be allowed there. BU's rules, from [Project disk space](https://www.bu.edu/tech/about/research/computation-blank/file-storage/proj-diskspace/) and the [Data Classification Policy](https://www.bu.edu/policies/data-classification-policy):
 - **Public and Internal data** may go under `/projectnb` and `/project`, from any login node. This is the kit's usual setup.
-- **Confidential data** (e.g. HIPAA limited data sets, dbGaP) only under `/restricted/projectnb` or `/restricted/project`, reached only through `scc4.bu.edu`. To use it, point a `Host` block at `scc4.bu.edu`, set `host` to it and `remote_dir` to the `/restricted/` folder; the kit refuses a `/restricted/` folder with any other host.
+- **Confidential data** (e.g. HIPAA limited data sets, dbGaP) only under `/restricted/projectnb` or `/restricted/project`, reached only through `scc4.bu.edu`. To use it, point a `Host` block at `scc4.bu.edu`, set `host` to it and `remote_dir` to the `/restricted/` folder; the kit refuses a `/restricted/` folder with any other host. `pquota` lists these spaces as `/rproject/NAME` and `/rprojectnb/NAME`; BU says to use them by their `/restricted/` path, but a `remote_dir` under `/rproject`, `/rprojectnb` or `/rprojectnb2` is accepted, and treated exactly as `/restricted/` (scc4 only, and Claude Code kept from the fetched results).
 - **Restricted Use data** (e.g. HIPAA, individually identifiable health information) may not be stored on any part of the SCC. Keep it out of the project, or list it in `.sccignore`.
 
 If you aren't sure how your data is classified, ask before uploading it (see [Help](#help-from-bu-research-computing)).
@@ -467,6 +470,16 @@ The kit also never uploads credentials or keys, even through `# SCC-INCLUDE:`. I
 - **keys and key stores:** `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.ppk`, `*.kdbx`, `*.jks`, `*.keystore`, `*.ovpn`, `*.gpg`, and SSH keys (`id_rsa*`, `id_ed25519*`, …).
 
 If a data file of yours has one of these names, rename it, or the job won't see it on the SCC.
+
+## Storage quota
+
+Space on the SCC is a quota: the lab's, per project space (`pquota` shows it; BU's free baseline is up to 1 TB per project), or yours in a home directory (10 GB, `quota -s`). A job that runs out of it fails partway, so submitting checks it before you confirm:
+- **The job's estimate.** `# SCC-RESULTS: 2G` in the script (`results="2G"` in a spec, `scc new … --results 2G`) gives the total the job leaves on the SCC: results and logs. The check shows it; without one it says "no size estimate". Claude Code is told to give one, and to design jobs that keep only the results you need, in compact files.
+- **The quota.** Submitting asks the login node (one ssh, through your session) for the quota of the space holding `remote_dir`, and shows the free space beside the upload (at most the upload set's size: rsync sends only changes) and the estimate. If they may not fit, a warning says so.
+  - **In VS Code:** with an SCC session open (**SCC: Open Session**), the check step shows the quota in the picker. Without one, the picker says it's checked once you confirm; then, if the job may not fit, the submit terminal asks you again before anything is uploaded.
+  - **In a terminal:** `scc submit` shows it just before its y/N.
+  - It's advice, never a block: if `pquota` can't be read, or `remote_dir` isn't in a project space or your home directory, it says "not checked". BU's numbers are up to 5 minutes old.
+- **Freeing space:** delete old results on the SCC (fetched copies on your computer stay: fetching never deletes), and SCC Python envs no job uses any more (`remote_dir/.envs/`; `env_prune_days` removes them after a while).
 
 ## Uploads and .sccignore
 
@@ -569,7 +582,14 @@ The ⊘ button in the job list, the **Cancel** link in the hover, **SCC: Cancel 
   - lets Claude run `scc status`, `scc pool status|check`, `scc config`, `scc doctor` and `scc dashboard` without asking;
   - asks you before `scc new` and `scc preview` (on a spec, `jobs/NAME.py`, both run its Python), and before Claude edits `scc.toml`, `.sccignore`, `.scc/` (the job record) or `.claude/` (these rules and the hook). Edits to `[tool.scc]` in `pyproject.toml` aren't gated: asking before every dependency change would be too much;
   - denies anything that contacts the SCC or changes the job record or settings, as well as `ssh`, `rsync`, `qsub` and `qdel`.
-- **The guard hook:** `.claude/hooks/scc-guard.sh` checks every shell command Claude runs and blocks those that reach the SCC however they're written: another path to `scc`, `uv run` (with uv's options, or `-m scc_kit`), `python -m scc_kit`, `wsl.exe -e`, `bash -c '…'`, a shell reading a here-document, line continuations, comments. It also reads the command strings `watch`, `flock`, `script -c` and `cmd.exe /c` run. When it can't tell (a command name made at run time, a command string for `tmux` or `screen`, such a name as a bare argument), it asks you instead of letting the command through. Claude Code's PowerShell tool (Windows) gets a word check: a command naming one of these asks you; Windows-opened folders need Git Bash, which the hook runs in. It is registered with `"onFailure": "block"`, so a hook that fails to run blocks the command; that needs Claude Code 2.1.295 or later.
+- **The guard hook:** `.claude/hooks/scc-guard.sh` checks every shell command Claude runs and blocks those that reach the SCC however they're written: another path to `scc`, `uv run` (with uv's options, or `-m scc_kit`), `python -m scc_kit`, `wsl.exe -e`, `bash -c '…'`, a shell reading a here-document, line continuations, comments. It also reads the command strings `watch`, `flock`, `script -c`, `cmd.exe /c`, `xargs` and `parallel` run, and catches other spellings: `SSH` or `C:\…\ssh.exe` (Git Bash and macOS find them as ssh). Claude Code's PowerShell tool (Windows) gets a word check: a command naming one of these asks you; Windows-opened folders need Git Bash, which the hook runs in. It is registered with `"onFailure": "block"`, so a hook that fails to run blocks the command; that needs Claude Code 2.1.295 or later.
+- **When the guard asks you:**
+  - **Relaxed, the default:** it asks when a command names one that reaches the SCC but the guard can't be sure it runs. Examples: `$(which scc) submit`, `echo 'scc submit x' | bash`, a `tmux` or `su` command string, `ssh` as a bare argument. What it merely can't read (a command name in a variable, `scc $(cat x)`, an unclosed quote) goes to Claude Code's own permission rules, which may still ask.
+  - **Strict:** it asks whenever it can't tell. Use it if you run Claude Code with broad permissions (an allow rule for every command, or permission prompts bypassed), or for a sensitive project.
+  - **Switching:** `scc config set --user guard.strict true` (or `false`) in your own terminal. The setting is yours: a project's settings can't set it, and Claude is denied `scc config set` and editing `~/.config/scc/`. In strict mode, a command that names these settings asks you.
+  - **Folders opened in Windows:** the hook runs in Git Bash and can't see your settings in WSL. So `scc config set --user guard.strict` and `scc init` also keep a copy in your Windows profile (`%USERPROFILE%\.config\scc\guard-strict`, present when strict); no other command changes it. If you edit the settings file by hand, `scc config edit --user` or `scc init` brings the copy in step, and `scc doctor` says when it isn't.
+  - Encoded PowerShell commands ask in both modes: the guard can't read them at all.
+  - **Blocks are the same in both modes.**
 - **Start Claude Code in the project folder:** Claude Code reads `.claude/settings.json` (the rules and the hook) from the folder it starts in. Started in `jobs/` or in a parent folder, it would find the skill but not the rules.
 - **`scc doctor`** checks this setup: the rules and the guard registered (with `onFailure`), the hook file as the kit wrote it, hooks not switched off (`disableAllHooks`), and for `/restricted/` projects the read denials. The rules the kit added are listed in `.claude/.scc-kit.json`; `scc init` removes or changes only those, never your own.
 - **What this does and doesn't guarantee:** the rules and the hook see the command line, not what a program does when it runs. Code Claude writes, such as a spec or a script it then runs, could still reach the SCC through an open SSH session. Treat the permissions as guard rails; review what Claude asks to run, and for repositories you don't trust, use Claude Code's [sandbox](https://code.claude.com/docs/en/sandboxing) or keep the SSH session closed while it works.

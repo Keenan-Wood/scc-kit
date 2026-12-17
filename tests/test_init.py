@@ -342,3 +342,50 @@ def test_sync_folders_are_recognised():
     assert maybe_icloud(home / "Desktop" / "proj", home, "darwin") == "~/Desktop"
     assert maybe_icloud(home / "code" / "proj", home, "darwin") is None
     assert maybe_icloud(home / "Documents" / "proj", home, "linux") is None
+
+
+def test_the_guards_mode_is_yours_and_reaches_folders_opened_in_windows(proj, env, scc, monkeypatch, tmp_path):
+    """The guard's strict mode is set in your own settings only: a project's file setting it is an
+    error, and your own value stands. In WSL, the copy for folders opened in Windows (in the
+    Windows profile) is written only from your own settings, by your own commands, never from a
+    project's file or the environment."""
+    from scc_kit import config, init
+    monkeypatch.setenv("SCC_USER_CONFIG", env["SCC_USER_CONFIG"])
+    assert config.load(proj, env)["guard.strict"] is False                  # relaxed by default
+    r = scc(proj, "config", "set", "guard.strict", "true", check=False)
+    assert r.returncode == 2 and "--user" in r.stderr, r.stderr
+    r = scc(proj, "config", "set", "--user", "guard.strict", "true")
+    assert "strict" in r.stdout and config.load(proj, env)["guard.strict"] is True
+    text = (proj / "scc.toml").read_text()
+    (proj / "scc.toml").write_text(text + "\n[guard]\nstrict = false\n")   # a project can't relax it
+    cfg = config.load(proj, env)
+    assert cfg["guard.strict"] is True
+    assert any("guard.strict can be set only in your own settings" in e and "guard checks" in e for e in cfg.errors), cfg.errors
+    (proj / "scc.toml").write_text(text)
+    assert config.user_value("guard.strict") is True
+    monkeypatch.setenv("SCC_GUARD_STRICT", "0")                              # nor the environment
+    assert config.user_value("guard.strict") is True
+    monkeypatch.delenv("SCC_GUARD_STRICT")
+    profile = tmp_path / "winprofile"                                         # (SCC_WINDOWS_PROFILE in env)
+    copy = profile / init.GUARD_STRICT_COPY
+    copy.unlink(missing_ok=True)                    # (config set wrote it, when the tests run in WSL)
+    assert init.windows_guard_copy(wsl=False, profile=profile) is None and not copy.exists()   # Linux, macOS
+    assert init.windows_guard_copy(wsl=True, profile=profile) is None and copy.is_file()       # from your file
+    assert init.windows_guard_copy_state(wsl=True, profile=profile) is True
+    assert init.windows_guard_copy(False, wsl=True, profile=profile) is None and not copy.exists()
+    user = Path(env["SCC_USER_CONFIG"])
+    good = user.read_text()
+    user.write_text(good + "\n[broken\n")                                    # a typo: the copy is left
+    assert config.user_value("guard.strict") is None
+    copy.write_text("x\n")
+    assert "can't be read" in init.windows_guard_copy(wsl=True, profile=profile) and copy.is_file()
+    user.write_bytes(b"\xef\xbb\xbf" + good.encode())                       # Notepad's byte order mark
+    assert config.user_value("guard.strict") is True
+    user.write_text(good)
+    settings = json.loads((proj / ".claude" / "settings.json").read_text())
+    assert "Edit(~/.config/scc/**)" in settings["permissions"]["deny"]      # Claude's file tools: not there
+    for cmd in (("status",), ("config", "show")):                           # other commands never touch it
+        (profile / ".config" / "scc").mkdir(parents=True, exist_ok=True)
+        copy.write_text("x\n")
+        scc(proj, *cmd, check=False)
+        assert copy.is_file(), cmd

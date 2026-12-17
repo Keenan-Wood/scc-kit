@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -98,17 +99,17 @@ def legacy_conf(root: Path) -> dict:
 
 
 def restricted_problem(cfg) -> str | None:
-    """remote_dir under /restricted/ is reachable only through scc4.bu.edu (BU's rule for
-    Confidential data); a host alias that leads elsewhere can't use it."""
+    """remote_dir in a restricted space (/restricted/, /rproject...) is reachable only through
+    scc4.bu.edu (BU's rule for Confidential data); a host alias that leads elsewhere can't use it."""
     from .config import RESTRICTED_LOGIN
-    if not str(cfg["remote_dir"]).startswith("/restricted/"):
+    if not config.is_restricted(cfg["remote_dir"]):
         return None
     alias = cfg["host"]
     hostname = ssh_effective(alias).get("hostname", alias).lower()
     if hostname in (RESTRICTED_LOGIN, RESTRICTED_LOGIN.split(".")[0]):
         return None
-    return (f"remote_dir {cfg['remote_dir']} is under /restricted/, which BU makes reachable only through "
-            f"{RESTRICTED_LOGIN}, but host '{alias}' connects to {hostname}. Use a Host block with "
+    return (f"remote_dir {cfg['remote_dir']} is in a restricted space (/restricted/), which BU makes reachable "
+            f"only through {RESTRICTED_LOGIN}, but host '{alias}' connects to {hostname}. Use a Host block with "
             f"HostName {RESTRICTED_LOGIN} (scc config set host ALIAS), or a /projectnb/ folder for "
             "Public and Internal data")
 
@@ -332,6 +333,69 @@ def write_skill(root: Path, quiet: bool = False) -> str:
     if not quiet:
         note(SKILL + "/", status)
     return status
+
+
+GUARD_STRICT_COPY = ".config/scc/guard-strict"    # in your Windows profile
+
+
+def windows_profile() -> Path | None:
+    """From WSL: your Windows profile folder (%USERPROFILE%) as a WSL path, or None.
+    SCC_WINDOWS_PROFILE replaces it (tests: never the real one; empty: none)."""
+    if "SCC_WINDOWS_PROFILE" in os.environ:
+        return Path(os.environ["SCC_WINDOWS_PROFILE"]) if os.environ["SCC_WINDOWS_PROFILE"] else None
+    from .vsix import windows_env
+    win = windows_env("USERPROFILE")
+    if not win:
+        return None
+    try:
+        unix = subprocess.run(["wslpath", "-u", win], capture_output=True, text=True, check=True,
+                              timeout=20).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return Path(unix) if unix and Path(unix).is_dir() else None
+
+
+def windows_guard_copy(strict: bool | None = None, wsl: bool | None = None,
+                       profile: Path | None = None) -> str | None:
+    """In WSL: your guard.strict for folders opened in Windows, whose guard hook runs in Git Bash
+    and can't read your settings in WSL. It reads ~/.config/scc/guard-strict in your Windows
+    profile, present when strict. Written only by your own commands, which Claude Code may not
+    run (scc config set/edit --user, scc init), from your own settings file (strict=None) or the
+    value just set: never from a project's file or the environment. Returns a problem, or None."""
+    from ._common import in_wsl
+    if not (in_wsl() if wsl is None else wsl):
+        return None
+    if strict is None:
+        v = config.user_value("guard.strict")
+        if v is None:                               # a typo in the file: leave the copy as it is
+            return f"{config.user_config_path()} can't be read (scc config show says why); left as it was"
+        strict = bool(v)
+    if profile is None:
+        profile = windows_profile()
+        if profile is None:                         # (relaxed: nothing to write)
+            return "Windows' profile folder couldn't be found through cmd.exe" if strict else None
+    p = profile / GUARD_STRICT_COPY
+    try:
+        if strict:
+            if not p.is_file():
+                config.write_text(p, "guard.strict = true in your scc settings (in WSL): this copy is for the "
+                                     "guard hook in folders opened in Windows. scc config set --user "
+                                     "guard.strict false removes it.\n")
+        elif p.exists():
+            p.unlink()
+    except OSError as e:
+        return f"{p}: {e}"
+    return None
+
+
+def windows_guard_copy_state(wsl: bool | None = None, profile: Path | None = None) -> bool | None:
+    """In WSL: whether the copy for folders opened in Windows says strict (None: not in WSL, or no
+    profile found)."""
+    from ._common import in_wsl
+    if not (in_wsl() if wsl is None else wsl):
+        return None
+    profile = profile or windows_profile()
+    return None if profile is None else (profile / GUARD_STRICT_COPY).is_file()
 
 
 def write_guard(root: Path, quiet: bool = False) -> str:
@@ -568,11 +632,11 @@ def claude_problems(root: Path, cfg) -> list[tuple[str, str, str]]:
         out.append(("fail", f"{GUARD} is missing", "scc init"))
     elif g.read_text(encoding="utf-8") != want:
         out.append(("warn", f"{GUARD} differs from this kit's copy (edited, or from another version)", "scc init"))
-    if str(cfg["remote_dir"]).startswith("/restricted/"):
+    if config.is_restricted(cfg["remote_dir"]):
         missing = [r for r in restricted_deny(cfg["fetch_dirs"]) if r not in deny]
         if missing:
-            out.append(("fail", f"remote_dir is under /restricted/, but Claude Code may read {', '.join(missing)}",
-                        "scc init"))
+            out.append(("fail", "remote_dir is in a restricted space (Confidential data), but Claude Code "
+                        f"may read {', '.join(missing)}", "scc init"))
     for f in (Path.home() / ".claude" / "settings.json", root / ".claude" / "settings.local.json", p):
         try:
             on = json.loads(f.read_text(encoding="utf-8")).get("disableAllHooks") is True
@@ -586,7 +650,7 @@ def claude_problems(root: Path, cfg) -> list[tuple[str, str, str]]:
 def apply_settings(root: Path, cfg) -> bool:
     """write_settings for the project's current remote_dir and fetch_dirs (init, and `scc config
     set` of either, so a move to /restricted/ takes effect at once; review S2-2)."""
-    return write_settings(root, restricted=str(cfg["remote_dir"]).startswith("/restricted/"),
+    return write_settings(root, restricted=config.is_restricted(cfg["remote_dir"]),
                           fetch_dirs=list(cfg["fetch_dirs"]))
 
 
@@ -866,6 +930,9 @@ def run(root: Path, a: argparse.Namespace) -> int:
         note(".sccignore", "added (list the project's large unneeded paths)")
     write_skill(root)
     write_guard(root)
+    problem = windows_guard_copy()                  # (in WSL: guard.strict for folders opened in Windows)
+    if problem:
+        print(f"! the guard's strict setting couldn't be copied for folders opened in Windows: {problem}")
     write_claude_pointer(root)
     settings_ok = apply_settings(root, cfg)
     if (root / ".git").exists():

@@ -20,12 +20,13 @@ from .conftest import needs_linux
 
 SSH_STUB = r"""#!/bin/bash
 printf '%s\n' "ssh $*" >> "$STUB_LOG"
-[[ $1 == -O ]] && exit 1                         # no ControlMaster: nothing to check
+[[ $1 == -O ]] && exit "${STUB_MASTER_RC:-1}"    # no ControlMaster (0: one is open)
 last=${!#}
 if [[ $last == "bash -s"* ]]; then               # a script on stdin (remote_bash): log it too
   body=$(cat)
   printf '%s\n%s\n%s\n' "--- stdin" "$body" "---" >> "$STUB_LOG"
   [[ $body == *"-iname"* && -n ${STUB_SECRETS:-} ]] && printf '%b' "$STUB_SECRETS"
+  [[ $body == *"pquota -u"* && -n ${STUB_QUOTA:-} ]] && printf '%b' "$STUB_QUOTA"
   exit 0
 fi
 case $last in
@@ -487,3 +488,69 @@ def test_the_check_file_has_what_the_extension_reads(stubbed):
     d = json.loads((proj / ".scc" / "submit-check.json").read_text())
     assert d["script"] == "jobs/hand.sh" and isinstance(d["at"], float) and d["to"] == "scc:/projectnb/lab/me/proj"
     assert isinstance(d["points"], list) and isinstance(d["warnings"], list) and d["digest"]
+
+
+PQUOTA_ROOMY = "## pquota\\n/project/lab  200 6553600  1.00 10\\n/projectnb/lab  800 26214400  10.00 4000\\n"
+PQUOTA_FULL = "## pquota\\n/projectnb/lab  800 26214400  800.00 4000\\n"
+
+
+def check_json(proj):
+    return json.loads((proj / ".scc" / "submit-check.json").read_text(encoding="utf-8"))
+
+
+@needs_linux
+def test_the_quota_is_checked_before_the_confirmation(stubbed):
+    """Without an SCC session at the check, submit checks the quota once logged in (--yes),
+    for the project space holding remote_dir, before anything is uploaded."""
+    proj, e, log = stubbed
+    (proj / "jobs" / "hand.sh").write_text(HAND.replace("# SUMMARY", "# SCC-RESULTS: 2G  # a test\n# SUMMARY"))
+    r = scc_run(e, proj, "submit", "jobs/hand.sh", "--precheck")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert " results expected: ~2.0 GB on the SCC (SCC-RESULTS)" in r.stdout
+    d = check_json(proj)
+    assert d["quota"] is False and any(pt.startswith("quota: checked once you confirm") for pt in d["points"]), d
+    assert any(pt.startswith("results expected") for pt in d["points"]), d
+    assert "pquota" not in log.read_text() if log.exists() else True        # no SCC contact at the check
+    r = scc_run({**e, "STUB_QUOTA": PQUOTA_ROOMY}, proj, "submit", "jobs/hand.sh", "--yes")
+    assert " quota: /projectnb/lab: 790.0 GB free of 800.0 GB; this job: up to " in r.stdout, r.stdout + r.stderr
+    assert "+ ~2.0 GB results" in r.stdout
+    text = log.read_text()
+    assert text.index("pquota -u") < text.index("mkdir -p")                  # before anything is made
+    assert "ssh -o ServerAliveInterval=60 -o ServerAliveCountMax=3 -o ConnectTimeout=20 scc bash -s -- " \
+           "/projectnb/lab/me/proj lab" in text
+
+
+@needs_linux
+def test_a_job_that_may_not_fit_is_asked_about_again(stubbed):
+    """Confirmed in VS Code before the quota was known: in the submit's terminal it asks again,
+    and without an answer nothing is uploaded."""
+    proj, e, log = stubbed
+    assert scc_run(e, proj, "submit", "jobs/hand.sh", "--precheck").returncode == 0
+    r = subprocess.run([sys.executable, "-m", "scc_kit", "submit", "jobs/hand.sh", "--yes"], cwd=proj,
+                       env={**e, "STUB_QUOTA": PQUOTA_FULL}, capture_output=True, text=True,
+                       encoding="utf-8", start_new_session=True)     # no terminal to answer from
+    assert r.returncode != 0 and "not submitted: free space in /projectnb/lab/me/proj first" in r.stderr, \
+        r.stdout + r.stderr
+    assert "! quota: this job's upload" in r.stdout and "0 B free of 800.0 GB" in r.stdout
+    text = log.read_text()
+    assert "qsub" not in text and "mkdir -p" not in text and not any(
+        ln.startswith("rsync") for ln in text.splitlines())
+
+
+@needs_linux
+def test_with_a_session_open_the_check_shows_the_quota(stubbed):
+    """With an SCC session open, the check itself shows the quota (through that session, never
+    a login), the picker lists the warning, and --yes doesn't ask again."""
+    proj, e, log = stubbed
+    e = {**e, "STUB_MASTER_RC": "0", "STUB_QUOTA": PQUOTA_FULL}
+    r = scc_run(e, proj, "submit", "jobs/hand.sh", "--precheck")
+    assert r.returncode == 0, r.stdout + r.stderr
+    d = check_json(proj)
+    assert d["quota"] is True
+    assert any(w.startswith("quota: this job's upload") for w in d["warnings"]), d
+    assert any(pt.startswith("quota: /projectnb/lab: 0 B free") for pt in d["points"]), d
+    first = [ln for ln in log.read_text().splitlines() if ln.startswith("ssh ") and "bash -s" in ln]
+    assert first and all("BatchMode=yes" in ln for ln in first), first
+    r = scc_run(e, proj, "submit", "jobs/hand.sh", "--yes")
+    assert "couldn't read the job ID" in r.stdout + r.stderr, r.stdout + r.stderr    # submitted (stub qsub)
+    assert log.read_text().count("pquota -u") == 1

@@ -67,8 +67,11 @@ KEYS: dict[str, Key] = {
                               "user"),
     "tools.rsync": Key(str, "", "the rsync to run, version 3 or later (empty: found on PATH or in Homebrew's "
                        "folders); your own settings only", "user"),
+    "guard.strict": Key(bool, False, "Claude Code's guard asks you whenever it can't tell whether a command "
+                        "reaches the SCC (false: only when the command names one); your own settings only",
+                        "user"),
     # --- usually in the project's settings
-    "remote_dir": Key(str, "", "where this project is mirrored on the SCC (under /projectnb/...)",
+    "remote_dir": Key(str, "", "where this project is mirrored on the SCC (e.g. /projectnb/LAB/YOU/PROJECT)",
                       "project", "REMOTE_DIR"),
     "job_name": Key(str, "", "default job name (-N) for this project", "project", "JOB_NAME"),
     "fetch_dirs": Key(list, ["results", "logs"], "folders copied back from the SCC", "project",
@@ -82,7 +85,7 @@ KEYS: dict[str, Key] = {
     "resume_exit": Key(int, 3, "exit status meaning 'saved its work, resubmit to continue' (0 = off)",
                        "project", "RESUME_EXIT"),
 }
-SECTIONS = ("limits", "polling", "job", "tools")
+SECTIONS = ("limits", "polling", "job", "tools", "guard")
 
 # SCC rules from BU Research Computing's documentation; the checks and the job generator apply
 # them whatever the settings say. SCC_RULES lists them with their sources for `scc doctor`;
@@ -91,6 +94,20 @@ SCC_MAX_HRT = "720:00:00"     # longest h_rt on shared nodes (single-core and -p
 GPU_MAX_HRT = "48:00:00"      # longest h_rt for GPU jobs on shared nodes
 BUYIN_HRT = "12:00:00"        # most buy-in nodes run other groups' jobs only up to this
 RESTRICTED_LOGIN = "scc4.bu.edu"  # the only login node for /restricted (Confidential data)
+# Where remote_dir may be (its first path component): the project spaces, the restricted ones for
+# Confidential data, home directories (/usrN) and /ad. pquota lists a /restricted/ project space as
+# /rproject/NAME (or /rprojectnb/NAME): those names count as restricted too, with every rule of
+# /restricted/ (scc4 only, Claude Code kept from the fetched results). scc-submit's
+# plain_remote_dir has the same list.
+REMOTE_ROOTS = ("project", "projectnb", "projectnb2", "projectnb3", "restricted", "rproject", "rprojectnb",
+                "rprojectnb2", "ad", "usr", "usr1", "usr2", "usr3", "usr4")
+RESTRICTED_ROOTS = ("restricted", "rproject", "rprojectnb", "rprojectnb2")
+
+
+def is_restricted(remote_dir: object) -> bool:
+    """remote_dir is in a space for Confidential data (/restricted/..., /rproject...)."""
+    parts = str(remote_dir or "").split("/")
+    return len(parts) > 2 and parts[0] == "" and parts[1] in RESTRICTED_ROOTS
 _RCS = "https://www.bu.edu/tech/support/research"
 SCC_RULES_CHECKED = "2026-12-15"
 SCC_RULES = [
@@ -201,7 +218,7 @@ def read_layer(path: Path, prefix: str, label: str) -> tuple[dict, dict, list[st
     """(values, origins, errors) of one settings file (missing file: empty)."""
     if not path.is_file():
         return {}, {}, []
-    text = path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8-sig")   # (Notepad writes a byte order mark)
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as e:
@@ -253,9 +270,10 @@ def check(key: str, v: Any) -> str | None:
         return f"the SCC's longest h_rt is {SCC_MAX_HRT} (GPU jobs: {GPU_MAX_HRT})"
     if key == "remote_dir" and v:
         # it reaches commands on the SCC: plain path characters only, no '.'/'..' segments
-        if not re.fullmatch(r"/(projectnb|restricted|project)/[A-Za-z0-9._+/-]+", v):
-            return ("expected a path under /projectnb/ or /project/ (/restricted/ for Confidential data) "
-                    "of letters, digits and . _ + - /, e.g. /projectnb/lab/you/project")
+        if not re.fullmatch(rf"/({'|'.join(REMOTE_ROOTS)})/[A-Za-z0-9._+/-]+", v):
+            return ("expected a path under " + ", ".join(f"/{r}" for r in REMOTE_ROOTS)
+                    + " (/restricted/ for Confidential data), of letters, digits and . _ + - /, "
+                    "e.g. /projectnb/lab/you/project")
         if any(seg in ("", ".", "..") for seg in v.rstrip("/").split("/")[1:]):
             return "must not contain '.', '..' or '//' (write the plain path)"
     if key == "job.gpu_c" and v and not re.fullmatch(r"\d+(\.\d+)?", v):
@@ -300,9 +318,10 @@ def check(key: str, v: Any) -> str | None:
 # cloned repo) can send uploads to another SSH host, charge another project, or lift your
 # limits. They still apply, with a warning every time (review S-3b).
 PERSONAL = ("host", "project", "require_buyin")
-# Settings that name a program the kit runs: a project's file setting one is an error, not a
-# warning, so a repository can't choose what runs on your computer.
-USER_ONLY = ("tools.rsync",)
+# Settings a project's file must not set (an error, not a warning, and the value isn't used):
+# with why. A repository can't choose what runs on your computer, or how Claude Code is guarded.
+USER_ONLY = {"tools.rsync": "a project's settings can't choose a program the kit runs",
+             "guard.strict": "a project's settings can't change how Claude Code's guard checks commands"}
 
 
 def project_overrides(cfg: Config) -> list[str]:
@@ -359,6 +378,10 @@ def load(root: Path | None, env: Mapping[str, str] | None = None) -> Config:
                 hint = f" (did you mean {near[0]}?)" if near else ""
                 cfg.errors.append(f"{where}: unknown setting '{key}'{hint}")
                 continue
+            if label == "project" and key in USER_ONLY:     # an error, and your own value stands
+                cfg.errors.append(f"{where}: {key} can be set only in your own settings: {USER_ONLY[key]}. "
+                                  f"Remove it from that file (your own: scc config set --user {key} VALUE)")
+                continue
             try:
                 v = coerce(key, raw)
             except ValueError as e:
@@ -377,16 +400,23 @@ def load(root: Path | None, env: Mapping[str, str] | None = None) -> Config:
         problem = check(key, v)
         if problem:
             cfg.errors.append(f"{cfg.origins[key]}: {key}: {problem}")
-    for key in USER_ONLY:                   # never used from a project's file, or when invalid
-        if cfg.origins[key].startswith("project ") or check(key, cfg.values[key]):
-            bad = cfg.origins[key].startswith("project ")
+    for key in USER_ONLY:                   # never used when invalid (its check() error is listed)
+        if check(key, cfg.values[key]):
             cfg.values[key], cfg.origins[key] = KEYS[key].default, "default"
-            if not bad:
-                continue                    # (its check() error is already listed)
-            cfg.errors.append(f"{cfg.origins[key]}: {key} can be set only in your own settings: a project's "
-                              f"settings can't choose a program the kit runs. Remove it from that file (your own: "
-                              f"scc config set --user {key} PATH)")
     return cfg
+
+
+def user_value(key: str) -> Any:
+    """KEY as your own settings file has it (the default if unset or invalid; None if the file
+    can't be read): no project file or environment variable counts."""
+    values, _, errors = read_layer(user_config_path(), "", "user")
+    if errors:
+        return None
+    try:
+        v = coerce(key, values[key]) if key in values else KEYS[key].default
+    except ValueError:
+        return KEYS[key].default
+    return KEYS[key].default if check(key, v) else v
 
 
 # ---------------------------------------------------------------- writing
@@ -489,7 +519,7 @@ def set_in_text(text: str, prefix: str, key: str, value: Any) -> str:
 
 def set_in_file(path: Path, prefix: str, key: str, value: Any) -> None:
     """set_in_text on a file, written atomically; ConfigError (and nothing written) on failure."""
-    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    text = path.read_text(encoding="utf-8-sig") if path.is_file() else ""
     try:
         new = set_in_text(text, prefix, key, value)
     except (ValueError, tomllib.TOMLDecodeError) as e:

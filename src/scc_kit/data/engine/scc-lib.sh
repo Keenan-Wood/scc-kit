@@ -7,7 +7,8 @@
 #
 #   prepare_job SCRIPT   checks + summary + upload preview; dies on errors. Sets: script P hrt
 #                        t tc ntasks slots buyin gpus gpu_c gpu_type gpu_mem ENV_KEY ENVS
-#                        ENV_PLAN ENV_MODULES INCLUDES EXCLUDES BASE_EXCLUDES
+#                        ENV_PLAN ENV_MODULES INCLUDES EXCLUDES BASE_EXCLUDES UPLOAD_BYTES
+#                        RESULTS_BYTES
 
 die()  { echo "✗ $*" >&2; exit 1; }
 # The build job for envs that need compiling (scc-env): cores and h_rt.
@@ -235,6 +236,16 @@ job_includes() { # '# SCC-INCLUDE: a/ b.csv  # note' lines of SCRIPT -> INCLUDES
   return 0
 }
 
+job_results() { # '# SCC-RESULTS: 2G  # note' of SCRIPT -> RESULTS_BYTES (empty: no estimate)
+  # (scc_kit/quota.py reads it; submit compares it and the upload with remote_dir's quota)
+  local out
+  RESULTS_BYTES=""
+  grep -qE '^#[[:space:]]*SCC-RESULTS:' "$1" || return 0
+  if out=$("$SCC_PY" -m scc_kit.quota results "$1" 2>&1); then RESULTS_BYTES=$out
+  else echo "✗ $out"; errs=1; fi
+  return 0
+}
+
 upload_preview() { # what submit would upload (from upload_set): sizes, the largest files, includes
   local tmp=$UPLOAD_DIR n bytes p extra rc=$UPLOAD_RC
   if (( rc != 0 && rc != 24 )); then                  # 24: files vanished meanwhile (harmless)
@@ -272,6 +283,7 @@ upload_preview() { # what submit would upload (from upload_set): sizes, the larg
   if (( bytes > ${UPLOAD_WARN_MB:-500} * 1048576 )); then
     warn "upload is $(human "$bytes"), over UPLOAD_WARN_MB=${UPLOAD_WARN_MB:-500}: add large paths jobs don't read to .sccignore"
   fi
+  UPLOAD_BYTES=$bytes
   return 0
 }
 
@@ -462,6 +474,7 @@ prepare_job() {
   check_sccignore
   build_excludes
   job_includes "$script"
+  job_results "$script"
   upload_set
   check_companion_uploaded
   (( errs == 0 )) || die "fix the job script and try again"
@@ -515,6 +528,11 @@ prepare_job() {
     echo " python env: uv.lock -> .envs/$ENV_KEY on the SCC (reused if already built; if new, ${ENV_SUMMARY:-the login node decides at submit})"
   fi
   upload_preview
+  if [[ -n $RESULTS_BYTES ]]; then
+    echo " results expected: ~$(human "$RESULTS_BYTES") on the SCC (SCC-RESULTS)"
+  else
+    echo " results: no size estimate (add '# SCC-RESULTS: SIZE' to the script, e.g. 2G: submit checks it against remote_dir's quota)"
+  fi
   "$SCC_PY" -m scc_kit.jobs expect --script "$script" --hrt "$hrt" --ntasks "$ntasks" --tc "${tc:-1}" \
     --gpus "${gpus:-0}" || true
   return 0

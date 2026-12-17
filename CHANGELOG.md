@@ -1,5 +1,72 @@
 # Changelog
 
+## 1.3.2
+
+The Claude Code guard, reworked: fewer prompts by default, with a strict mode you can switch on; more spellings of SCC commands caught (many of them Windows ones); and long commands checked in time under Git Bash. Also: more places for `remote_dir`, and a storage quota check before you confirm a submit.
+
+- **More places for `remote_dir`:** besides `/project`, `/projectnb` and `/restricted`, now `/projectnb2`, `/projectnb3`, home directories (`/usr`, `/usr1` to `/usr4`, `/ad`), and `/rproject`, `/rprojectnb` and `/rprojectnb2`. The last three are the names `pquota` gives `/restricted/` spaces, and are treated exactly as `/restricted/`: scc4 only, and Claude Code kept from the fetched results.
+- **Storage quota, before you confirm** (README, Storage quota):
+  - A job states what it will leave on the SCC: `# SCC-RESULTS: 2G` (`results="2G"` in a spec, `scc new … --results 2G`). The check shows it, and errs on a size it can't read.
+  - Submitting asks the login node for the quota of the space holding `remote_dir` (`pquota`, or `quota -s` in a home directory) and shows the free space beside the upload and the estimate, with a warning if they may not fit; also when the space is near its file count quota.
+  - In VS Code, with an SCC session open, the picker shows it; without one, the submit terminal checks once you're logged in and asks again if the job may not fit. In a terminal, `scc submit` shows it before its y/N. It never blocks a submit, and says "not checked" when it can't tell.
+  - The scc-jobs skill tells Claude to keep only the results you need, in compact formats (compressed, binary, one file per task), to estimate their size, and to tell you.
+
+- **Fewer prompts: the guard is relaxed by default.**
+  - Its blocks are unchanged.
+  - It asks only when a command names one that reaches the SCC but it can't be sure that command runs: `$(which scc) submit`, `echo 'scc submit x' | bash`, a `tmux` or `su` command string (`su me -c 'SSH scc qstat'`), `ssh` as a bare argument, and `xargs` or `parallel` with scc and a subcommand anywhere (`echo submit | xargs scc`).
+  - What it merely can't read (a command name in a variable, `scc $(cat x)`, an unclosed quote, `eval $(…)`) goes to Claude Code's own permission rules.
+  - It also asks about an encoded PowerShell command, which it can't read at all.
+  - **Strict mode** asks whenever the guard can't tell, as it did before: `scc config set --user guard.strict true`. Only you can switch it:
+    - it's one of your own settings: a project's file setting it is an error, and your own value stands;
+    - Claude is denied `scc config set` and, by a new rule, editing `~/.config/scc/`;
+    - in strict mode, a command that names these settings asks, also with globs or quotes (`rm ~/.c*/scc/g*`). A guard rail, not a lock: a script could still remove them.
+  - **Folders opened in Windows,** whose hook runs in Git Bash, can't see your settings in WSL. They get a copy in your Windows profile (`~/.config/scc/guard-strict` there), written only by your own `scc config set --user guard.strict` or `config edit --user`, and by `scc init`. No other command, and no environment variable, changes it.
+  - `scc doctor` shows the mode, and a copy that doesn't match; `scc init` adds the new rule.
+- **Blocked now:**
+  - **Windows spellings:**
+    - a program named in another letter case or by a Windows path: Git Bash and macOS find `SSH`, `Ssh.exe` or `"C:\Windows\System32\OpenSSH\ssh.exe"` as ssh;
+    - `cmd //c "…"` (Git Bash's spelling of `/c`), `CMD /c`, `cmd /s /c`, `cmd /r`, read with cmd's rules: a `\` is itself (`%SystemRoot%\…\ssh.exe`), `^` escapes (`s^sh`), and `@` only hides the echo;
+    - `start "" "C:\…\ssh.exe" scc qstat`, and `command -p ssh …`;
+    - PuTTY's `plink`, `pscp`, `psftp` and `putty`, as ssh is;
+    - `wsl "cd;scc" submit …`: without `-e`, wsl hands its words to a shell;
+    - a command written with CRLF line endings: Git Bash ignores the CR, so the guard read `EOF<CR>` as text.
+  - **xargs and parallel:**
+    - `xargs scc submit` and `parallel scc submit ::: …`, which only asked: a definite subcommand blocks, whatever xargs or parallel add;
+    - parallel's `-S` bundled or abbreviated (`-kS`, `--sshlog`), and `PARALLEL='-S …'`.
+  - **Wrappers and launchers the guard didn't follow:** `command --`, `git -C DIR config core.sshCommand`, `script --command=…` and `-c'…'`, `bash --rcfile F -c`, `bash +x -c` (and other `+` options), `timeout .5`, `sudo -T 5`, `exec -a NAME`, `env -P DIR`, `busybox sh -c`, `fish -c`, `fish --command` and `-C`, `ash`, `rbash`, `oksh` and `hush`, `nix-shell --run`, `runuser -u me --`, `strace`, `chronic`, and `wsl ~` or `wsl --distribution-id ID` before `-e`.
+  - **Quoting the guard misread:** `$'…'` with `\'` inside (`echo $'\'' ; ssh …`), and quotes inside `(( ))` or `$(( ))`, which bash honours: `((ssh x "))" ) )` is two subshells, not arithmetic. Arithmetic with a comment or a here-document inside, or quotes that change where it ends, is asked about.
+  - **A shell's options, read strictly** rather than shell by shell (each reads them its own way: `bash -c -x 'ssh …'`, `bash -posix -c`, `bash -Oc extglob`, `+c`, `-n +o noexec`, `ksh -R FILE -c`): when any option has a `c`, every word that isn't an option is checked as a command, and a block from any stands; an option with an `s` means the shell reads its input. In csh and tcsh, `-c` takes the very next word; in fish, every `-c` and `-C` counts, attached (`-c'…'`) or not, and its shortened long options (`--comm=`).
+  - **A shell reading code** that the guard didn't follow:
+    - a here-document read behind `wsl.exe -e`, `sudo -u` or `timeout`, through `bash -c bash`, or with `<<EOF` written first;
+    - every `find -exec`, not just the first; `env -S'…'`; `GIT_SSH=/usr/bin/ssh git …`.
+  - **Hidden by a misreading:**
+    - `$( )` in an unquoted here-document's body or in arithmetic, and `$((cmd) )`, which bash runs as a command;
+    - a line continuation inside `"$( )"`;
+    - a `<<` inside `${…}` or `$[…]`, which is no here-document;
+    - on Linux and macOS, a CR that bash reads as part of a word.
+- **Asked about now** (strict mode; relaxed mode asks only about those that name an SCC command):
+  - scc's subcommand made at run time (`scc $(cat x)`, `scc "$CMD"`, `scc {}`, `scc subm?t`), and scc run by xargs or parallel, which add words from their input (`ls jobs/*.sh | xargs -n1 scc preview`);
+  - text naming an SCC command that is piped into a shell, `wsl`, `cmd`, PowerShell or `parallel`, fed to a `{ …; }` group, or read through `bash < <(…)` (`echo 'scc submit x' | bash`);
+  - PowerShell started from Git Bash with its default `-Command`, or an abbreviation (`powershell "…"`, `-Comm`);
+  - a command name cmd fills in when it runs (`%x%`, `!x!`, `call`);
+  - for the PowerShell tool: its text without quotes or backticks (PowerShell's escape character); a program in another letter case outside quotes (`wsl -e SSH scc`); and a CR, which ends a PowerShell statement;
+  - `eval $(…)`, whose command is made at run time.
+- **No longer asked about:**
+  - a command ending in a name like `owner/scc-kit` (`gh run view 5 --repo owner/scc-kit`), or `make install scc`;
+  - Claude Code's commit and pull-request recipe, `git commit -m "$(cat <<'EOF' … EOF)"`, with an apostrophe in the message (1.3.1 asked), or a command in backticks (`` `scc submit` ``: 1.3.1 blocked it);
+  - a substitution inside a command string (`bash -c "cd $(pwd) && ls"`);
+  - `where ssh` and `tasklist | findstr ssh` (Windows' `which` and `grep`).
+- **How:** a command is read as 1.3.1 read it, with commands split where a substitution starts and ends. With a `$( )`, backticks, `${ }` or `$[ ]` in it, it's read a second time, with each substitution part of the word it's in. The stricter answer stands, so a substitution the guard closes too early can't hide a command. `tests/test_guard_corpus.py` runs this guard and 1.3.1's on about 450 commands, long ones included. It's never less strict, except where listed, and everyday commands (this repository's own, and Windows ones) are never asked about.
+- **In time:**
+  - Commands that took minutes under Git Bash, past the hook's 30 s, now take seconds: one full of quoted substitutions (`"$(pwd -W)"`), or full of arithmetic. Arithmetic, and each word after `cmd` or `powershell`, started a subshell.
+  - Plain text is read a run at a time rather than a character at a time.
+  - The guard still reads commands up to 64 KB in full (24 KB under bash 3.2). The densest 64 KB takes about 20 s under Git Bash.
+  - The second reading, and those for line continuations and CRs, run only while the first has taken under 8 s. A command with substitutions whose second reading has no time is asked about, in either mode.
+  - An unclosed `$(` is read once: bash runs nothing after it, and reading what follows again at each one took minutes. Past a budget of scanning (deeply nested or unclosed parts), the guard blocks the command, with a reason Claude can act on (split it up).
+  - 20 s in (a slow or busy machine, a dense command), the guard stops reading and blocks the command, with a reason Claude can act on (split it up), as the hook's 30 s timeout would, but in time.
+- **Settings files with a byte order mark** (Notepad writes one) are read; `scc` refused them.
+- **Fixed:** a project's settings file setting `tools.rsync` reset your own value to the default; your own value now stands.
+
 ## 1.3.1
 
 A crash fix for single jobs, and calmer polling while your GPU share is in use.

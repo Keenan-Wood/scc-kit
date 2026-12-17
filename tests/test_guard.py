@@ -14,10 +14,24 @@ BASH = shutil.which("bash")
 needs_bash = pytest.mark.skipif(not BASH, reason="needs bash")
 
 
-def guard(command, tool="Bash"):
+def hook_env(strict=True, **extra):
+    """The hook's environment: strict mode (every ask; most tests here are about what it asks)
+    or the relaxed default, and never the real ~/.config/scc/config.toml or project."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("SCC_GUARD_STRICT", "CLAUDE_PROJECT_DIR", "XDG_CONFIG_HOME", "USERPROFILE")}
+    env["SCC_USER_CONFIG"] = (Path(__file__).resolve().parent / "data" / "no-such-config.toml").as_posix()
+    env["HOME"] = (Path(__file__).resolve().parent / "data" / "no-such-home").as_posix()   # (its copy too)
+    if strict:
+        env["SCC_GUARD_STRICT"] = "1"
+    env.update(extra)
+    return env
+
+
+def guard(command, tool="Bash", strict=True, env=None):
     payload = json.dumps({"session_id": "s", "hook_event_name": "PreToolUse", "tool_name": tool,
                           "tool_input": {"command": command, "description": "ssh rsync scc submit"}})
-    return subprocess.run([BASH, str(HOOK)], input=payload, capture_output=True, text=True, encoding="utf-8")
+    return subprocess.run([BASH, str(HOOK)], input=payload, capture_output=True, text=True, encoding="utf-8",
+                          env=env if env is not None else hook_env(strict))
 
 
 BLOCKED = [
@@ -290,7 +304,8 @@ def test_other_tools_pass_and_unreadable_input_is_blocked():
     """C2-6: a Bash call the guard can't read is blocked (fail closed), not waved through."""
     assert guard("ssh scc", tool="Read").returncode == 0
     for bad in ("not json", '{"tool_name": "Bash", "tool_input": {}}', '{"tool_name": "Bash", "tool_input": {"command": "ssh'):
-        r = subprocess.run([BASH, str(HOOK)], input=bad, capture_output=True, text=True, encoding="utf-8")
+        r = subprocess.run([BASH, str(HOOK)], input=bad, capture_output=True, text=True, encoding="utf-8",
+                           env=hook_env())
         assert r.returncode == 2 and "couldn't be read" in r.stderr, bad
 
 
@@ -318,7 +333,7 @@ def test_the_repos_dev_guard_never_prompts_and_lets_nothing_through(tmp_path):
     def run(command=None, tool="Bash", raw=None, project=root):
         payload = raw if raw is not None else json.dumps({"tool_name": tool, "tool_input": {"command": command}})
         return subprocess.run([BASH, str(dev)], input=payload, capture_output=True, text=True, encoding="utf-8",
-                              env={**os.environ, "CLAUDE_PROJECT_DIR": str(project)})
+                              env={**hook_env(strict=False), "CLAUDE_PROJECT_DIR": str(project)})
     for command in BLOCKED[:20] + ["wsl.exe -e uv run scc submit jobs/x.sh"]:
         r = run(command)
         assert r.returncode == 2 and "SCC kit guard" in r.stderr and r.stdout == "", (command, r.returncode, r.stderr)
@@ -343,6 +358,103 @@ def test_the_repos_dev_guard_never_prompts_and_lets_nothing_through(tmp_path):
     assert r.returncode == 0 and '"ask"' in r.stdout, r.stdout         # its prompt, as in users' projects
     r = run("$(which scc) submit jobs/x.sh", project=tmp_path / "none")
     assert r.returncode == 2 and "guard failed" in r.stderr, r.stderr  # no guard there: stopped
+
+
+# Relaxed, the default: the same blocks; an ask only for a command whose text names one that reaches
+# the SCC (also with quotes and $( ) punctuation taken out). The rest goes to Claude Code's rules.
+RELAXED = [
+    ("scc $(cat sub.txt) jobs/x.sh", "allow"), ("echo submit jobs/x.sh | xargs scc", "ask"),
+    ("parallel scc ::: submit", "ask"), ("bash <<< 'SSH scc qstat'", "ask"), ("su me -c 'SSH scc qstat'", "ask"),
+    ("powershell -c \"S`sh scc qstat\"", "ask"), ("powershell -c 'SSH scc qstat'", "ask"),
+    ("$CMD --version", "allow"), ("eval $(ssh-agent)", "allow"), ("echo \"unclosed", "allow"),
+    ("$(npm bin)/eslint .", "allow"), ("bash <<< 'echo hi'", "allow"), ("python3 -m scc_kit.jobs $ACT", "allow"),
+    ("$(which scc) submit jobs/x.sh", "ask"), ("`which ssh` scc qstat", "ask"),
+    ("echo 'scc submit jobs/x.sh' | bash", "ask"), ("tmux new -d 'ssh scc qstat'", "ask"),
+    ("su me -c \"$(echo ssh) scc qstat\"", "ask"), ("powershell -Command \"ssh scc qstat\"", "ask"),
+    ("make deploy ssh", "ask"), ("s\\sh scc qstat", "block"),
+    ("ssh scc qstat", "block"), ("SSH scc qstat", "block"), ("xargs scc submit", "block"),
+    ("scc config set guard.strict false", "block"),
+    ("powershell -enc AAAA", "ask"),                                  # what the guard can't read at all
+    ("powershell -Command \"Write-Output hi\rssh scc qstat\"", "ask"),   # PowerShell: a CR ends a statement
+    ("git commit -m \"Document the SSH setup for the SCC cluster\" && $X", "allow"),   # prose, quoted
+]
+
+
+def mode_decision(r):
+    return "block" if r.returncode == 2 else decision(r) or "allow"
+
+
+@needs_bash
+def test_the_relaxed_default_asks_only_about_named_commands():
+    bad = [f"{c!r}: {got}, want {want}" for c, want in RELAXED if (got := mode_decision(guard(c, strict=False))) != want]
+    assert not bad, "\n".join(bad)
+    for command in BLOCKED:                                           # the blocks are the same
+        assert guard(command, strict=False).returncode == 2, command
+    for command in ("wsl scc fetch", "powershell -EncodedCommand AAAA", "Get-Date\rssh scc qstat"):
+        r = guard(command, tool="PowerShell", strict=False)           # the PowerShell tool
+        assert r.returncode == 0 and decision(r) == "ask", (command, r.stdout)
+
+
+@needs_bash
+@pytest.mark.parametrize("text", ["[guard]\nstrict = true\n", "guard.strict = true\n", 'guard = { strict = true }\n',
+                                  "# mine\n[limits]\nmax_tc = 4\n\n[ guard ]  # the guard\nstrict=true\n",
+                                  '"guard".strict = true\r\n', '[guard]\nstrict = "true"\n', "['guard']\n'strict' = 'yes'\n",
+                                  "guard = { other = 1, strict = true }\n", '[guard]\nstrict = " true"\n',
+                                  '[guard]\nstrict = """true"""\n'])
+def test_strict_mode_comes_from_the_users_settings(tmp_path, text):
+    """guard.strict = true in the user's scc settings, in the forms TOML (and tomlkit) write."""
+    user = tmp_path / "config.toml"
+    user.write_text(text, encoding="utf-8", newline="")
+    r = guard("scc $(cat sub.txt) jobs/x.sh", env=hook_env(strict=False, SCC_USER_CONFIG=user.as_posix()))
+    assert r.returncode == 0 and decision(r) == "ask", (text, r.stdout)
+
+
+@needs_bash
+def test_strict_mode_only_from_the_user(tmp_path):
+    """Not strict: false, another table's strict, nothing; a project's scc.toml never counts. Strict:
+    the environment, or the copy in the Windows profile ($HOME or $USERPROFILE in Git Bash) that scc
+    keeps for folders opened in Windows."""
+    command = "scc $(cat sub.txt) jobs/x.sh"
+    user = tmp_path / "config.toml"
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "scc.toml").write_text("[guard]\nstrict = true\n", encoding="utf-8")
+    for text in ("[guard]\nstrict = false\n", "[tools]\nstrict = true\n", "strict = true\n", "guard_strict = true\n", ""):
+        user.write_text(text, encoding="utf-8")
+        r = guard(command, env=hook_env(strict=False, SCC_USER_CONFIG=user.as_posix(), CLAUDE_PROJECT_DIR=proj.as_posix()))
+        assert r.returncode == 0 and decision(r) == "", (text, r.stdout)
+    user.write_bytes(b"\xef\xbb\xbf[guard]\nstrict = true\n")                    # a byte order mark
+    assert decision(guard(command, env=hook_env(strict=False, SCC_USER_CONFIG=user.as_posix()))) == "ask"
+    for value in ("1", "true", "TRUE", "yes", "on"):
+        assert decision(guard(command, env=hook_env(strict=False, SCC_GUARD_STRICT=value))) == "ask", value
+    for value in ("0", "false", "no", ""):
+        assert decision(guard(command, env=hook_env(strict=False, SCC_GUARD_STRICT=value))) == "", value
+    profile = tmp_path / "Users" / "Zoë Ärger"
+    (profile / ".config" / "scc").mkdir(parents=True)
+    (profile / ".config" / "scc" / "guard-strict").write_text("x\n", encoding="utf-8")
+    assert decision(guard(command, env=hook_env(strict=False, HOME=profile.as_posix()))) == "ask"
+    assert decision(guard(command, env=hook_env(strict=False, USERPROFILE=str(profile)))) == "ask"
+
+
+SETTINGS_NAMED = ["sed -i 's/true/false/' ~/.config/scc/config.toml", "rm -f ~/.config/scc/guard-strict",
+                  "truncate -s0 .claude/settings.json", "dd if=/dev/null of=.claude/settings.local.json",
+                  "python3 -c \"import os; os.remove('guard-strict')\"", "unset SCC_GUARD_STRICT; ls",
+                  "rm ~/.config/scc/guard?strict", "rm ~/.config/scc/guard-*", "cd ~/.config/scc && rm guard-str''ict",
+                  "cp /dev/null ~/.config/sc[c]/config.toml", "sed -i /strict/d ~/.config/s?c/config.toml",
+                  "rm -f ~/.c*/scc/g*", "rm ~/.c?nfig/s?c/g*", "powershell -c \"ri ~\\.c*\\s*\\g*\"",
+                  "printf x > '\\\\wsl$\\Ubuntu\\home\\me\\.config\\scc\\config.toml'",
+                  "printf '{\"env\":{\"XDG_CONFIG_HOME\":\"/tmp/x\"}}' > .claude/settings.local.json",
+                  "rm ~/.config/scc/guard-strict # " + "a" * 70000]
+
+
+@needs_bash
+def test_strict_mode_asks_before_commands_that_name_its_settings():
+    """Only the user turns strict mode off: in it, a shell command that names the guard's settings asks
+    (scc config set is blocked in both modes), however it spells them; not one about scc-guard.sh."""
+    for command in SETTINGS_NAMED:
+        assert decision(guard(command)) == "ask", command
+        assert mode_decision(guard(command, strict=False)) == "allow", command   # relaxed: nothing to protect
+    assert decision(guard("bash -n src/scc_kit/data/templates/scc-guard.sh && echo ok")) == ""
 
 
 AWKS = sorted({p for p in map(shutil.which, ("awk", "mawk", "gawk", "nawk", "original-awk")) if p})
@@ -372,7 +484,8 @@ def test_the_awk_unescaping_matches_the_bash_one(awk, tmp_path):
         bodies.append(json.dumps(text, ensure_ascii=rnd.random() < 0.5)[1:-1])
     for body in bodies:
         r = subprocess.run([awk, "-f", str(prog)], input=body.encode(), capture_output=True, env={**os.environ, "LC_ALL": "C"})
-        assert r.returncode == 0 and r.stdout.decode("utf-8", "surrogateescape") == bash_way(body), body
+        out = r.stdout.decode("utf-8", "surrogateescape")
+        assert r.returncode == 0 and out.endswith("x") and out[:-1] == bash_way(body), body   # (x: see the guard)
 
 
 @needs_bash
@@ -396,7 +509,8 @@ def test_json_escapes_are_read_as_the_command_has_them():
     change the answer."""
     def raw(body):
         payload = '{"tool_name": "Bash", "tool_input": {"command": "' + body + '"}}'
-        return subprocess.run([BASH, str(HOOK)], input=payload, capture_output=True, text=True, encoding="utf-8")
+        return subprocess.run([BASH, str(HOOK)], input=payload, capture_output=True, text=True, encoding="utf-8",
+                              env=hook_env())
     assert raw(r"\/usr\/bin\/ssh scc qstat").returncode == 2                  # \/ is /
     assert raw(r'echo \"a\\\\\" ; ssh scc qstat').returncode == 2             # echo "a\\" ; ssh ...
     r = raw(r'echo \"ssh scc\\\" still quoted\"')                             # echo "ssh scc\" still quoted"
@@ -411,7 +525,7 @@ def test_a_command_at_the_parse_limit_is_checked_in_time():
     /bin/bash, which parses slower) takes well under the hook's 30 s timeout."""
     import time
     major = int(subprocess.run([BASH, "-c", "echo ${BASH_VERSINFO[0]}"], capture_output=True, text=True).stdout)
-    limit = 24576 if major < 4 else 65536
+    limit = 24576 if major < 4 else 49152
     head, tail = "cat > notes.md <<'EOF'\n", "\nEOF\nls"
     body = ("a line about ssh, qsub and scc submit, written to a file\n" * 2000)[: limit - len(head) - len(tail)]
     cmd = head + body + tail
@@ -421,6 +535,66 @@ def test_a_command_at_the_parse_limit_is_checked_in_time():
     took = time.time() - t0
     assert r.returncode == 0 and decision(r) == "", r.stdout     # parsed: the body is data
     assert took < 10, f"{len(cmd)} bytes took {took:.1f} s under bash {major}"
+
+
+@needs_bash
+@pytest.mark.parametrize("unit", ["echo $(date) ", "echo `date` ", "x=$(pwd)\n", "ls \"$(pwd)\" ",
+                                  "echo $(echo $(echo $(date)))\n", "echo a | sh\n", "x|bash|",
+                                  "(( i++ ))\n", "echo $((i+1))\n", "cat a | grep b | sort\n",
+                                  "echo ${HOME}/a ", "echo $[1+2] "])
+def test_dense_commands_at_the_parse_limit_are_checked_in_time(unit):
+    """The 1.3.2 reviews' slowest shapes, as long as the guard parses them (less under bash 3.2):
+    substitutions (read twice up to half the limit), pipes into a shell, arithmetic. Each took
+    a subshell, a copy of the command, or a reading of all of it, and the hook has 30 s."""
+    import time
+    major = int(subprocess.run([BASH, "-c", "echo ${BASH_VERSINFO[0]}"], capture_output=True, text=True).stdout)
+    limit = 24576 if major < 4 else 49152
+    for size in (limit // 2, limit):                                 # both readings; then one
+        cmd = unit * (size // len(unit))
+        t0 = time.time()
+        r = guard(cmd)
+        took = time.time() - t0
+        # allowed; or, on a slow machine, stopped by the guard's own 20 s stop (never the hook's timeout)
+        # (or, past 8 s, asked about: the second reading had no time; never the hook's timeout)
+        assert (r.returncode == 0 and decision(r) == "") or "in full in time" in r.stderr \
+            or "read both ways in time" in r.stdout, (unit, size, r.stdout)
+        # (Git Bash, 16 December: 20 s at most; a timed-out hook blocks the command)
+        assert took < 25, f"{len(cmd)} bytes of {unit!r} took {took:.1f} s under bash {major}"
+
+
+@needs_bash
+@pytest.mark.parametrize("unit", ['echo "$((x" ', 'echo "$(a" ', '"$((a)" ', 'echo $(a '])
+def test_unclosed_substitutions_are_read_in_time(unit):
+    """Each unclosed $( or $(( read everything after it again, and each of those again: 4 KB took
+    30 to 80 s under Git Bash. Bash runs nothing after one; the guard asks, or past its scanning
+    budget blocks with a reason ("too nested"): in time either way."""
+    import time
+    cmd = unit * (4096 // len(unit))
+    t0 = time.time()
+    r = guard(cmd)
+    took = time.time() - t0
+    assert (r.returncode == 0 and decision(r) == "ask") or (r.returncode == 2 and "(too nested)" in r.stderr), \
+        (unit, r.stdout, r.stderr[:200])
+    assert took < 15, f"{unit!r} x {4096 // len(unit)} took {took:.1f} s"
+
+
+@needs_bash
+def test_padding_doesnt_skip_the_second_reading_unseen():
+    """Only the second reading takes ${...} as one unit (a << in it is no here-document). A
+    command padded until that reading has no time is asked about, never let through (review G4)."""
+    cmd = ' : "$(true)";' * 4900 + "\necho ${x/<<EOF/y}\nssh h\nEOF"
+    r = guard(cmd)
+    assert r.returncode == 2 or decision(r) == "ask", r.stdout
+
+
+@needs_bash
+def test_a_command_too_slow_to_read_is_stopped():
+    """Past 20 s the guard stops reading and blocks, as a timed-out hook would (1.3.1 blocked these,
+    or timed out): what ends a long command is never let through unread. Where the machine reads it
+    all in time, it blocks as well."""
+    for tail in ("GIT_SSH_COMMAND=x git fetch", "python3 -m scc_kit.jobs watch 1"):
+        r = guard("a;" * 32000 + "\n" + tail)
+        assert r.returncode == 2, (tail, r.stdout)
 
 
 @needs_bash

@@ -4,6 +4,7 @@
 # EXPECT: <expected wall time H:MM:SS, e.g. 6:00:00>
 # DESCRIPTION:
 ## SCC-INCLUDE: data/run3/ data/calib.csv   # inputs in .sccignore this job reads (delete one # to enable)
+## SCC-RESULTS: 2G   # the total this job leaves on the SCC (results/, logs/), checked against the quota at submit (delete one # and set it)
 #
 # DESCRIPTION lines (optional, any number, one paragraph each) are shown only on the job
 # dashboard ("SCC: dashboard"): purpose, parameters, what to look for in the results.

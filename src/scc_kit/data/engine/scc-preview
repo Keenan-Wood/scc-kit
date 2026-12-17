@@ -10,3 +10,7 @@ source "$SCC_ENGINE/scc-lib.sh"
 
 prepare_job "${1:-}"
 echo "✓ checks passed"
+# for submit's check (--precheck): the sizes its quota check compares with remote_dir's quota
+if [[ -n ${SCC_FACTS:-} ]]; then
+  printf 'UPLOAD_BYTES=%s\nRESULTS_BYTES=%s\n' "${UPLOAD_BYTES:-0}" "${RESULTS_BYTES:-}" > "$SCC_FACTS"
+fi

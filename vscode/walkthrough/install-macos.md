@@ -5,7 +5,7 @@ The kit needs `ssh` (macOS has it), rsync 3 and uv. Apple's own rsync can't do w
 ```bash
 brew install rsync                              # rsync 3; the kit finds it even where Apple's comes first
 curl -LsSf https://astral.sh/uv/install.sh | sh # uv, once; then open a new terminal
-uv tool install https://github.com/Keenan-Wood/scc-kit/releases/download/v1.3.1/scc_kit-1.3.1-py3-none-any.whl
+uv tool install https://github.com/Keenan-Wood/scc-kit/releases/download/v1.3.2/scc_kit-1.3.2-py3-none-any.whl
 scc extension install                           # this extension, matching the command
 ```
 

@@ -142,8 +142,11 @@ def _run_code(code: list[str], args: list[str]) -> subprocess.CompletedProcess:
 def windows_env(name: str) -> str | None:
     """From WSL: a Windows environment variable (TEMP, APPDATA), or None. cmd.exe /u writes it in
     UTF-16: without it, a pipe gets the console's code page, and C:\\Users\\Jörg breaks."""
+    # (cmd.exe by its path where Windows' folders aren't on PATH: appendWindowsPath = false)
+    cmd = "cmd.exe" if shutil.which("cmd.exe") or not os.path.isfile("/mnt/c/Windows/System32/cmd.exe") \
+        else "/mnt/c/Windows/System32/cmd.exe"
     try:
-        r = subprocess.run(["cmd.exe", "/d", "/u", "/c", f"echo %{name}%"], capture_output=True,
+        r = subprocess.run([cmd, "/d", "/u", "/c", f"echo %{name}%"], capture_output=True,
                            cwd=_cmd_cwd(["cmd.exe"]), timeout=20)
     except (OSError, subprocess.SubprocessError):
         return None

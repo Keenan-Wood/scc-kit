@@ -39,6 +39,7 @@
       "Bash(scc extension *)",
       "Bash(scc config set *)",
       "Bash(scc config edit *)",
+      "Edit(~/.config/scc/**)",
       "Bash(python3 -m scc_kit *)",
       "Bash(python -m scc_kit *)",
       "Bash(uvx scc-kit *)",

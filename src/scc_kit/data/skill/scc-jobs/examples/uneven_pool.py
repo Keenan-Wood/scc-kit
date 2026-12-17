@@ -3,7 +3,7 @@
 # Copy to jobs/, point the target at a real function, then: scc new jobs/uneven_pool.py
 from scc_kit import Job
 
-job = Job("uneven_pool", minutes=10, max_minutes=90, cores=2,
+job = Job("uneven_pool", minutes=10, max_minutes=90, cores=2, results="50M",   # 40 small JSON fits
           summary="fit 40 datasets (uneven times)",
           description="Fits each dataset; big ones take up to 90 minutes.\nResults in results/fits/.")
 job.calls("src/fit.py:fit_dataset",

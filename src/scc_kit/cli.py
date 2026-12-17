@@ -136,7 +136,7 @@ def open_project(need_remote: bool = False, need_project: bool = False, quiet: b
         problem = host_problem(host)
         if problem:
             raise SystemExit(err(problem, 2))
-    if (need_remote or need_project) and str(cfg["remote_dir"]).startswith("/restricted/"):
+    if (need_remote or need_project) and config.is_restricted(cfg["remote_dir"]):
         from .init import ICLOUD_CHECK, maybe_icloud, sync_folder
         synced = sync_folder(root)
         if synced:                                       # review S2-1
@@ -295,8 +295,17 @@ def cmd_config(a: argparse.Namespace) -> int:
         except config.ConfigError as e:
             return err(str(e), 2)
         print(f" {a.key} = {config.toml_value(value)}  ({path})")
+        if a.key == "guard.strict":
+            from .init import windows_guard_copy
+            problem = windows_guard_copy(bool(value))   # (in WSL: for folders opened in Windows)
+            print(" Claude Code's guard: " + ("strict: it asks you whenever it can't tell whether a command "
+                                              "reaches the SCC" if value else "relaxed: it asks only when a "
+                                              "command names one that reaches the SCC") + ", from its next command")
+            if problem:                                 # (set; only folders opened in Windows miss it)
+                print(f"! for folders opened in Windows the guard couldn't be told ({problem}); folders opened "
+                      "through WSL follow it", file=sys.stderr)
         if a.key in ("remote_dir", "fetch_dirs") and root is not None and (root / ".claude" / "settings.json").is_file():
-            # under /restricted/, Claude Code may not read the fetched folders: on or off now,
+            # in a restricted space, Claude Code may not read the fetched folders: on or off now,
             # not only at the next `scc init` (review S2-2)
             from . import init
             if not init.apply_settings(root, config.load(root)):
@@ -313,8 +322,16 @@ def cmd_config(a: argparse.Namespace) -> int:
         if not path.is_file():
             from . import init
             init.create_config(path, prefix, "user" if a.user else "project", {})
-        editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or ("code" if shutil.which("code") else "nano")
-        return subprocess.call([*shlex.split(editor), str(path)])
+        # (code --wait: back only when the file is closed, so what follows sees the edit)
+        editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or ("code --wait" if shutil.which("code") else "nano")
+        rc = subprocess.call([*shlex.split(editor), str(path)])
+        if a.user or cfg.project_path is None:      # your own settings: guard.strict as you left it
+            from .init import windows_guard_copy
+            problem = windows_guard_copy()
+            if problem:
+                print(f"! the guard's strict setting couldn't be copied for folders opened in Windows: {problem}",
+                      file=sys.stderr)
+        return rc
     return err(f"unknown config action {action}", 2)
 
 

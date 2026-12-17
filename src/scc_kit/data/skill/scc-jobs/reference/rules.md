@@ -9,6 +9,7 @@
 - Header lines:
   - `# SUMMARY:` (one line);
   - `# EST:` (how the time was estimated);
+  - `# SCC-RESULTS: SIZE` (e.g. `2G`: the total the job leaves on the SCC in results and logs; submit checks it against the quota, [data-and-uploads.md](data-and-uploads.md#results-keep-them-small));
   - `# EXPECT: H:MM:SS` (total wall time from the first task's start to the last task's end, including the waves `-tc` causes; the watcher polls by it);
   - `# DESCRIPTION:` lines (purpose, key parameters, what to look for; one paragraph per line; shown only on the dashboard; no secrets).
 - If the run time is unknown, propose a pilot first (a conservative h_rt, or 3:00:00).
