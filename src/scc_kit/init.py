@@ -29,7 +29,7 @@ OLD_TASKS = {"SCC: submit this job script", "SCC: submit (confirmed)", "SCC: ope
              "SCC: my queue", "SCC: cancel job", "SCC: fetch results", "SCC: job status", "SCC: dashboard",
              "SCC: watch jobs", "SCC: start watcher", "SCC: check this job script"}
 OLD_INPUTS = {"sccSubmitTarget", "sccCancelJob"}
-OLD_RULE = re.compile(r"tools/scc[-_]|^Bash\(wsl \*\)$")
+OLD_RULE = re.compile(r"(?<!uv/)tools/scc[-_]|^Bash\(wsl \*\)$")     # (not uv's tools/scc-kit)
 LEGACY_KEYS = {
     "SCC_HOST": "host", "PROJECT": "project", "REMOTE_DIR": "remote_dir", "REQUIRE_BUYIN": "require_buyin",
     "MAX_HRT": "limits.max_hrt", "MAX_TC": "limits.max_tc", "MAX_CORES": "limits.max_cores",
@@ -298,15 +298,18 @@ SKILL = ".claude/skills/scc-jobs"
 SKILL_SRC = Path(__file__).resolve().parent / "data" / "skill" / "scc-jobs"
 
 
+def skill_files() -> dict[str, str]:
+    """The skill's files as `scc init` writes them: relative path -> text."""
+    return {f.relative_to(SKILL_SRC).as_posix(): f.read_text(encoding="utf-8").replace("@@VERSION@@", __version__)
+            for f in sorted(SKILL_SRC.rglob("*")) if f.is_file() and "__pycache__" not in f.parts}
+
+
 def write_skill(root: Path, quiet: bool = False) -> str:
     """.claude/skills/scc-jobs/: the kit's Claude Code skill (how to write, check and size jobs).
     Kit-owned: replaced on every `scc init` (stamped with the version), files it no longer
     ships are removed. It replaces the old .claude/scc.md, which is removed."""
     dest = root / SKILL
-    want = {}
-    for f in sorted(SKILL_SRC.rglob("*")):
-        if f.is_file() and "__pycache__" not in f.parts:
-            want[f.relative_to(SKILL_SRC).as_posix()] = f.read_text(encoding="utf-8").replace("@@VERSION@@", __version__)
+    want = skill_files()
     existed = (dest / "SKILL.md").is_file()
     changed = 0
     for rel, text in want.items():
@@ -335,7 +338,7 @@ def write_skill(root: Path, quiet: bool = False) -> str:
     return status
 
 
-GUARD_STRICT_COPY = ".config/scc/guard-strict"    # in your Windows profile
+GUARD_STRICT_COPY = ".config/scc/guard-strict"    # in your home folder (in WSL, your Windows profile too)
 
 
 def windows_profile() -> Path | None:
@@ -355,47 +358,50 @@ def windows_profile() -> Path | None:
     return Path(unix) if unix and Path(unix).is_dir() else None
 
 
-def windows_guard_copy(strict: bool | None = None, wsl: bool | None = None,
-                       profile: Path | None = None) -> str | None:
-    """In WSL: your guard.strict for folders opened in Windows, whose guard hook runs in Git Bash
-    and can't read your settings in WSL. It reads ~/.config/scc/guard-strict in your Windows
-    profile, present when strict. Written only by your own commands, which Claude Code may not
-    run (scc config set/edit --user, scc init), from your own settings file (strict=None) or the
-    value just set: never from a project's file or the environment. Returns a problem, or None."""
+def guard_copy_places(wsl: bool | None = None, profile: Path | None = None,
+                      home: Path | None = None) -> tuple[list[Path], bool]:
+    """Where the guard hook reads guard.strict (it reads no TOML): your home folder, and in WSL your
+    Windows profile too (a folder opened in Windows runs its hook in Git Bash, home there). The bool:
+    a Windows profile was expected and not found."""
     from ._common import in_wsl
-    if not (in_wsl() if wsl is None else wsl):
-        return None
+    places = [(home or Path(os.environ.get("HOME") or Path.home())) / GUARD_STRICT_COPY]
+    if in_wsl() if wsl is None else wsl:
+        profile = profile or windows_profile()
+        if profile is None:
+            return places, True
+        places.append(profile / GUARD_STRICT_COPY)
+    return places, False
+
+
+def guard_copy(strict: bool | None = None, wsl: bool | None = None, profile: Path | None = None,
+               home: Path | None = None) -> str | None:
+    """Your guard.strict, for the guard hook: ~/.config/scc/guard-strict, present when strict (see
+    guard_copy_places). Written only by your own commands, which Claude Code may not run (scc config
+    set/edit --user, scc init), from your own settings file (strict=None) or the value just set:
+    never from a project's file or the environment. Returns a problem, or None."""
     if strict is None:
         v = config.user_value("guard.strict")
-        if v is None:                               # a typo in the file: leave the copy as it is
+        if v is None:                               # a typo in the file: leave the copies as they are
             return f"{config.user_config_path()} can't be read (scc config show says why); left as it was"
         strict = bool(v)
-    if profile is None:
-        profile = windows_profile()
-        if profile is None:                         # (relaxed: nothing to write)
-            return "Windows' profile folder couldn't be found through cmd.exe" if strict else None
-    p = profile / GUARD_STRICT_COPY
-    try:
-        if strict:
-            if not p.is_file():
-                config.write_text(p, "guard.strict = true in your scc settings (in WSL): this copy is for the "
-                                     "guard hook in folders opened in Windows. scc config set --user "
-                                     "guard.strict false removes it.\n")
-        elif p.exists():
-            p.unlink()
-    except OSError as e:
-        return f"{p}: {e}"
-    return None
+    places, missing = guard_copy_places(wsl, profile, home)
+    problem = "Windows' profile folder couldn't be found through cmd.exe" if missing and strict else None
+    for p in places:                                # (each copy, whatever happened to another)
+        try:
+            if strict and not p.is_file():
+                config.write_text(p, "guard.strict = true in your scc settings: this copy is what the guard hook "
+                                     "reads. scc config set --user guard.strict false removes it.\n")
+            elif not strict and p.exists():
+                p.unlink()
+        except OSError as e:
+            problem = problem or f"{p}: {e}"
+    return problem
 
 
-def windows_guard_copy_state(wsl: bool | None = None, profile: Path | None = None) -> bool | None:
-    """In WSL: whether the copy for folders opened in Windows says strict (None: not in WSL, or no
-    profile found)."""
-    from ._common import in_wsl
-    if not (in_wsl() if wsl is None else wsl):
-        return None
-    profile = profile or windows_profile()
-    return None if profile is None else (profile / GUARD_STRICT_COPY).is_file()
+def guard_copy_state(wsl: bool | None = None, profile: Path | None = None,
+                     home: Path | None = None) -> list[tuple[Path, bool]]:
+    """Each copy of guard.strict the guard hook reads, and whether it says strict."""
+    return [(p, p.is_file()) for p in guard_copy_places(wsl, profile, home)[0]]
 
 
 def write_guard(root: Path, quiet: bool = False) -> str:
@@ -632,6 +638,13 @@ def claude_problems(root: Path, cfg) -> list[tuple[str, str, str]]:
         out.append(("fail", f"{GUARD} is missing", "scc init"))
     elif g.read_text(encoding="utf-8") != want:
         out.append(("warn", f"{GUARD} differs from this kit's copy (edited, or from another version)", "scc init"))
+    d = root / SKILL
+    if (d / "SKILL.md").is_file():
+        differs = [rel for rel, text in skill_files().items()
+                   if not (d / rel).is_file() or (d / rel).read_text(encoding="utf-8") != text]
+        if differs:
+            out.append(("warn", f"{SKILL}/ differs from this kit's copy ({', '.join(differs[:3])}{', ...' if len(differs) > 3 else ''}: "
+                        "edited, or from another version)", "scc init"))
     if config.is_restricted(cfg["remote_dir"]):
         missing = [r for r in restricted_deny(cfg["fetch_dirs"]) if r not in deny]
         if missing:
@@ -930,9 +943,9 @@ def run(root: Path, a: argparse.Namespace) -> int:
         note(".sccignore", "added (list the project's large unneeded paths)")
     write_skill(root)
     write_guard(root)
-    problem = windows_guard_copy()                  # (in WSL: guard.strict for folders opened in Windows)
+    problem = guard_copy()                          # guard.strict, where the guard hook reads it
     if problem:
-        print(f"! the guard's strict setting couldn't be copied for folders opened in Windows: {problem}")
+        print(f"! the guard's strict setting couldn't be copied for the guard hook: {problem}")
     write_claude_pointer(root)
     settings_ok = apply_settings(root, cfg)
     if (root / ".git").exists():

@@ -11,7 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import __version__, config, tools
+from . import __version__, config, integrity, tools
 from ._common import in_wsl
 
 PKG = Path(__file__).resolve().parent
@@ -90,6 +90,9 @@ class Project:
     def engine(self, script: str, *args: str) -> int:
         if os.name == "nt":
             return err("this runs the bash engine: use scc inside WSL")
+        bad = integrity.changed(engine_only=True)
+        if bad:
+            return err(f"{integrity.describe(bad)}: {integrity.REINSTALL}. Stopped before contacting the SCC", 2)
         if script == "scc-submit":          # the files submit uploads to REMOTE_DIR/.scc-kit/
             self.env["SCC_KIT_STAGE"] = str(stage_dir())
         if args[:1] not in (("--keepalive",), ("--cluster",)):     # every other mode runs rsync
@@ -296,14 +299,13 @@ def cmd_config(a: argparse.Namespace) -> int:
             return err(str(e), 2)
         print(f" {a.key} = {config.toml_value(value)}  ({path})")
         if a.key == "guard.strict":
-            from .init import windows_guard_copy
-            problem = windows_guard_copy(bool(value))   # (in WSL: for folders opened in Windows)
+            from .init import guard_copy
+            problem = guard_copy(bool(value))           # the copy the guard hook reads
             print(" Claude Code's guard: " + ("strict: it asks you whenever it can't tell whether a command "
                                               "reaches the SCC" if value else "relaxed: it asks only when a "
                                               "command names one that reaches the SCC") + ", from its next command")
-            if problem:                                 # (set; only folders opened in Windows miss it)
-                print(f"! for folders opened in Windows the guard couldn't be told ({problem}); folders opened "
-                      "through WSL follow it", file=sys.stderr)
+            if problem:
+                print(f"! the guard couldn't be told everywhere ({problem}); scc doctor checks it", file=sys.stderr)
         if a.key in ("remote_dir", "fetch_dirs") and root is not None and (root / ".claude" / "settings.json").is_file():
             # in a restricted space, Claude Code may not read the fetched folders: on or off now,
             # not only at the next `scc init` (review S2-2)
@@ -326,11 +328,10 @@ def cmd_config(a: argparse.Namespace) -> int:
         editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or ("code --wait" if shutil.which("code") else "nano")
         rc = subprocess.call([*shlex.split(editor), str(path)])
         if a.user or cfg.project_path is None:      # your own settings: guard.strict as you left it
-            from .init import windows_guard_copy
-            problem = windows_guard_copy()
+            from .init import guard_copy
+            problem = guard_copy()
             if problem:
-                print(f"! the guard's strict setting couldn't be copied for folders opened in Windows: {problem}",
-                      file=sys.stderr)
+                print(f"! the guard's strict setting couldn't be copied for the guard hook: {problem}", file=sys.stderr)
         return rc
     return err(f"unknown config action {action}", 2)
 

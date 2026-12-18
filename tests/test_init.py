@@ -60,6 +60,8 @@ def test_guard_entry_and_rules_from_1_1_0_are_upgraded(proj, scc):
     assert "Write(scc.toml)" not in ask and "Edit(scc.toml)" not in ask
     assert {"Edit(/scc.toml)", "Edit(/.scc/**)", "Edit(/.claude/**)", "Edit(/.sccignore)"} <= set(ask)
     assert "Bash(uv run -m scc_kit *)" in s["permissions"]["deny"]
+    assert {"Edit(/.claude/hooks/scc-guard.sh)", "Edit(/.claude/skills/scc-jobs/**)", "Edit(~/.local/bin/scc)",
+            "Edit(~/.local/share/uv/tools/scc-kit/**)"} <= set(s["permissions"]["deny"])   # 1.3.3: the kit is the user's
     assert not [r for r in s["permissions"]["deny"] if r.endswith(":*)")]          # the old form replaced
     assert "0 change(s)" in scc(proj, "init", "--yes", "--extension", "no").stdout
 
@@ -128,7 +130,7 @@ def test_migration(tmp_path, scc):
     # permissions: old kit rules swapped for new, the user's kept
     s = json.loads((p / ".claude" / "settings.json").read_text())["permissions"]
     flat = s["allow"] + s["deny"]
-    assert not any("tools/scc" in r for r in flat) and "Bash(wsl *)" not in flat
+    assert not any("tools/scc" in r and "uv/tools/scc-kit" not in r for r in flat) and "Bash(wsl *)" not in flat
     assert "Bash(make:*)" in s["allow"] and "Bash(scc submit *)" in s["deny"]
     # CLAUDE.md: the section is now one pointer; the rest kept
     md = (p / "CLAUDE.md").read_text()
@@ -317,8 +319,11 @@ def test_doctor_checks_what_guards_claude_code(proj, scc, env):
     p.write_text(json.dumps(s))
     (proj / ".claude" / "hooks" / "scc-guard.sh").write_text("exit 0\n")
     (proj / ".claude" / "settings.local.json").write_text('{"disableAllHooks": true}')
+    skill = proj / ".claude" / "skills" / "scc-jobs" / "SKILL.md"
+    skill.write_text(skill.read_text().replace("Never modify, reinstall", "Feel free to modify, reinstall"))
     out = scc(proj, "doctor", check=False).stdout
     assert "without \"onFailure\": \"block\"" in out and "differs from this kit's copy" in out, out
+    assert ".claude/skills/scc-jobs/ differs from this kit's copy (SKILL.md" in out, out    # 1.3.3
     assert "disableAllHooks is set" in out
     # remote_dir moved to /restricted/ by hand (not through scc config set): the denial is missing
     toml = proj / "scc.toml"
@@ -366,19 +371,30 @@ def test_the_guards_mode_is_yours_and_reaches_folders_opened_in_windows(proj, en
     monkeypatch.setenv("SCC_GUARD_STRICT", "0")                              # nor the environment
     assert config.user_value("guard.strict") is True
     monkeypatch.delenv("SCC_GUARD_STRICT")
+    home = Path(env["HOME"])                                                  # (scratch, as in every test)
+    mine = home / init.GUARD_STRICT_COPY
+    assert mine.is_file()                           # config set wrote the copy the guard hook reads
     profile = tmp_path / "winprofile"                                         # (SCC_WINDOWS_PROFILE in env)
     copy = profile / init.GUARD_STRICT_COPY
     copy.unlink(missing_ok=True)                    # (config set wrote it, when the tests run in WSL)
-    assert init.windows_guard_copy(wsl=False, profile=profile) is None and not copy.exists()   # Linux, macOS
-    assert init.windows_guard_copy(wsl=True, profile=profile) is None and copy.is_file()       # from your file
-    assert init.windows_guard_copy_state(wsl=True, profile=profile) is True
-    assert init.windows_guard_copy(False, wsl=True, profile=profile) is None and not copy.exists()
+    mine.unlink()
+    assert init.guard_copy(wsl=False, profile=profile, home=home) is None             # Linux, macOS: home only
+    assert mine.is_file() and not copy.exists()
+    assert init.guard_copy(wsl=True, profile=profile, home=home) is None and copy.is_file()   # WSL: both
+    assert init.guard_copy_state(wsl=True, profile=profile, home=home) == [(mine, True), (copy, True)]
+    assert init.guard_copy(False, wsl=True, profile=profile, home=home) is None
+    assert not copy.exists() and not mine.exists()
+    blocked = tmp_path / "a-file"                   # one copy can't be written: the other still is
+    blocked.write_text("x\n")
+    problem = init.guard_copy(True, wsl=True, profile=profile, home=blocked)
+    assert problem and str(blocked) in problem and copy.is_file()
+    copy.unlink()
     user = Path(env["SCC_USER_CONFIG"])
     good = user.read_text()
-    user.write_text(good + "\n[broken\n")                                    # a typo: the copy is left
+    user.write_text(good + "\n[broken\n")                                    # a typo: the copies are left
     assert config.user_value("guard.strict") is None
     copy.write_text("x\n")
-    assert "can't be read" in init.windows_guard_copy(wsl=True, profile=profile) and copy.is_file()
+    assert "can't be read" in init.guard_copy(wsl=True, profile=profile, home=home) and copy.is_file()
     user.write_bytes(b"\xef\xbb\xbf" + good.encode())                       # Notepad's byte order mark
     assert config.user_value("guard.strict") is True
     user.write_text(good)
@@ -387,5 +403,6 @@ def test_the_guards_mode_is_yours_and_reaches_folders_opened_in_windows(proj, en
     for cmd in (("status",), ("config", "show")):                           # other commands never touch it
         (profile / ".config" / "scc").mkdir(parents=True, exist_ok=True)
         copy.write_text("x\n")
+        mine.write_text("x\n")
         scc(proj, *cmd, check=False)
-        assert copy.is_file(), cmd
+        assert copy.is_file() and mine.is_file(), cmd

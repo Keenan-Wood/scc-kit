@@ -186,36 +186,27 @@ BLOCKED += [
 ASK = [
     "tmux new -d 'scc fetch'",
     "screen -dm ssh scc",
-    "powershell.exe -Command \"wsl scc fetch\"",               # not sh syntax: the tripwire
-    "powershell -EncodedCommand ZQBjAGgAbwA=",
     "$(which scc) submit jobs/x.sh",                             # names made at run time
     "\"$(command -v scc)\" fetch",
     "a=ss; ${a}h scc",
-    "$'ssh' scc",
     "\"$PY\" -m scc_kit submit jobs/x.sh",
     "wsl.exe -e bash \"$(wslpath -a x/make-project.sh)\" p u",     # a script named at run time
     "\"$(command -v ~/.local/bin/scc)\" fetch",                  # a / inside the substitution
     "bash \"$(ls ~/.local/share/x/engine/scc-sub*)\" jobs/x.sh",
     "${SCC:-/usr/bin/scc} fetch",
     "\"`which /x/scc`\" fetch",
-    "{ssh,scc} qstat",                                           # brace expansion: ssh scc qstat
     "~/.local/bin/sc? fetch",                                    # globs
     "/usr/bin/ss? scc qstat",
     "bash ~/.local/share/x/engine/scc-sub* jobs/x.sh",
-    "bash <<< 'ssh scc qstat'",
     "echo 'unterminated",                                        # bash would refuse it: misread
-    "make deploy ssh",                                           # tripwire: an unquoted argument
 ]
+# 1.3.3: read, not only asked about (PowerShell's text, $'...', a shell's here-string)
+BLOCKED += ["bash <<< 'ssh scc qstat'"]
+ASK += ["$'ssh' scc"]
 BLOCKED.append("parallel ssh {} qstat ::: scc")
 BLOCKED += [
     # 1.2.0: command strings these programs run are parsed (review C2-4)
-    "watch -n 30 'ssh scc qstat'",
-    "watch ssh scc qstat",
-    "flock /tmp/l ssh scc qstat",
-    "flock /tmp/l -c 'scc fetch'",
     "script -qc 'ssh scc qstat' /dev/null",
-    "cmd.exe /c ssh scc qstat",
-    "cmd /C wsl scc queue",
     ">/dev/null ssh scc qstat",                                   # a redirection's target is a file
     "2>&1 scc fetch",
     "tee >(ssh scc qstat) < x",                                   # process substitution: a command
@@ -259,6 +250,44 @@ ALLOWED += [
     "xvfb-run -a node vscode/test/run-ci.js",
     "MSYS_NO_PATHCONV=1 wsl.exe --cd \"$(pwd -W)\" -e bash vscode/test/make-project.sh \"$W/proj\" \"$W/udd\"",
 ]
+
+# 1.3.3's first-tries review: wrappers' options (as typed, long ones, relative paths), more launchers,
+# a script read from the input, an escaped backslash ending a line; cmd's and PowerShell's command text
+BLOCKED += [
+    "timeout 300 .venv/bin/scc fetch", "nohup .venv/bin/scc watch &", "env .venv/bin/scc submit jobs/x.sh",
+    "xargs .venv/bin/scc submit < l", "exec ./scc fetch", "nice ../bin/ssh scc",
+    "sudo -H ssh scc", "sudo -H scc submit x", "xargs -i scc submit {}", "timeout --signal KILL 60 ssh scc qstat",
+    "sudo --user me scc submit x", "env --chdir /tmp scc submit x", "env --unset DISPLAY ssh scc",
+    "stdbuf --output L ssh scc", "xargs --delimiter '\\n' scc submit < l",
+    "uv run --only-group dev scc submit jobs/x.sh", "uv run --no-group dev scc fetch",
+    "uv run --with-requirements req.txt scc submit jobs/x.sh", "uv run --index-url https://x scc fetch",
+    "gtimeout 60 ssh scc qstat", "pipx run scc-kit submit jobs/x.sh", "ssh-copy-id me@scc1.bu.edu",
+    "bash /dev/stdin <<'EOF'\nscc fetch\nEOF", "echo a\\\\\nssh scc qstat", "s\\\nsh scc qstat",
+    "$(a) " * 400 + "ssh h",                                     # (once, a crash: recursion)
+    "cmd.exe /c ssh scc qstat", "cmd //c \"C:\\Windows\\System32\\OpenSSH\\ssh.exe scc qstat\"",
+    "cmd /c \"s^sh scc qstat\"", "powershell -NoProfile -ExecutionPolicy Bypass -Command \"ssh scc qstat\"",
+    "pwsh -c 'wsl scc queue'", "powershell \"ssh scc qstat\"",
+]
+ASK += ["echo 'ssh scc qstat' | cmd", "echo 'ssh scc qstat' | powershell -Command -", "powershell -enc AAAA",
+        "cmd /c \"set x=ssh&& call %x% scc qstat\"", "uv tool install --force --editable .",
+        "uv tool install --force dist/*.whl"]
+ALLOWED += [
+    "progs=(ssh scp rsync); for p in \"${progs[@]}\"; do command -v \"$p\"; done", "declare -a tools=(rsync ssh)",
+    "[[ $line =~ ^(ssh|scp)[[:space:]] ]] && echo remote", "x=$(\n  # it's a comment\n  ls\n)",
+    "cmd /c \"where ssh\"", "powershell -c \"Get-Command ssh\"", "cmd.exe /c \"dir $(cygpath -w .)\"",
+    "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/x.ps1", "jq . .claude/settings.json > /tmp/s.json",
+    "uv tool install ruff",
+]
+# 1.3.3's last review: a reserved word before (, macOS's script, more options, a script's own -n
+BLOCKED += ["if(ssh h); then :; fi", "while(ssh h); do :; done", "for i in 1; do(scc submit jobs/x.sh); done",
+            "script -q /dev/null ssh h", "parallel --halt now,fail=1 ssh {} qstat ::: scc",
+            "bash scc-submit -n jobs/x.sh", "env -uSSH_AUTH_SOCK ssh h",
+            "script -q -t 0 /dev/null ssh scc1", "script -q /dev/null qsub -cwd job.sh",
+            "script -q /dev/null ssh -c aes128-ctr scc1", "{(ssh scc1 qstat);}", "arr=(a <(ssh scc1 ls))",
+            "env --split-string 'ssh scc1 qstat'", "env -S'FOO=1 ssh scc1 qstat'"]
+ASK += ["bash < <(echo ssh scc qstat)"]
+ALLOWED += ["sort < \"$TMP\" | grep ssh", "grep -c 'scc submit' < \"$f\"", "local rsync", "declare -f ssh",
+            "tmux ls; echo 'scc submit later'", "sort < <(grep -rn ssh src)"]
 
 
 def decision(r):
@@ -364,18 +393,15 @@ def test_the_repos_dev_guard_never_prompts_and_lets_nothing_through(tmp_path):
 # the SCC (also with quotes and $( ) punctuation taken out). The rest goes to Claude Code's rules.
 RELAXED = [
     ("scc $(cat sub.txt) jobs/x.sh", "allow"), ("echo submit jobs/x.sh | xargs scc", "ask"),
-    ("parallel scc ::: submit", "ask"), ("bash <<< 'SSH scc qstat'", "ask"), ("su me -c 'SSH scc qstat'", "ask"),
-    ("powershell -c \"S`sh scc qstat\"", "ask"), ("powershell -c 'SSH scc qstat'", "ask"),
+    ("parallel scc ::: submit", "ask"), ("bash <<< 'SSH scc qstat'", "block"), ("su me -c 'SSH scc qstat'", "block"),
     ("$CMD --version", "allow"), ("eval $(ssh-agent)", "allow"), ("echo \"unclosed", "allow"),
     ("$(npm bin)/eslint .", "allow"), ("bash <<< 'echo hi'", "allow"), ("python3 -m scc_kit.jobs $ACT", "allow"),
     ("$(which scc) submit jobs/x.sh", "ask"), ("`which ssh` scc qstat", "ask"),
     ("echo 'scc submit jobs/x.sh' | bash", "ask"), ("tmux new -d 'ssh scc qstat'", "ask"),
-    ("su me -c \"$(echo ssh) scc qstat\"", "ask"), ("powershell -Command \"ssh scc qstat\"", "ask"),
-    ("make deploy ssh", "ask"), ("s\\sh scc qstat", "block"),
+    ("su me -c \"$(echo ssh) scc qstat\"", "ask"),
+    ("s\\sh scc qstat", "block"),
     ("ssh scc qstat", "block"), ("SSH scc qstat", "block"), ("xargs scc submit", "block"),
     ("scc config set guard.strict false", "block"),
-    ("powershell -enc AAAA", "ask"),                                  # what the guard can't read at all
-    ("powershell -Command \"Write-Output hi\rssh scc qstat\"", "ask"),   # PowerShell: a CR ends a statement
     ("git commit -m \"Document the SSH setup for the SCC cluster\" && $X", "allow"),   # prose, quoted
 ]
 
@@ -390,41 +416,25 @@ def test_the_relaxed_default_asks_only_about_named_commands():
     assert not bad, "\n".join(bad)
     for command in BLOCKED:                                           # the blocks are the same
         assert guard(command, strict=False).returncode == 2, command
-    for command in ("wsl scc fetch", "powershell -EncodedCommand AAAA", "Get-Date\rssh scc qstat"):
-        r = guard(command, tool="PowerShell", strict=False)           # the PowerShell tool
-        assert r.returncode == 0 and decision(r) == "ask", (command, r.stdout)
-
-
-@needs_bash
-@pytest.mark.parametrize("text", ["[guard]\nstrict = true\n", "guard.strict = true\n", 'guard = { strict = true }\n',
-                                  "# mine\n[limits]\nmax_tc = 4\n\n[ guard ]  # the guard\nstrict=true\n",
-                                  '"guard".strict = true\r\n', '[guard]\nstrict = "true"\n', "['guard']\n'strict' = 'yes'\n",
-                                  "guard = { other = 1, strict = true }\n", '[guard]\nstrict = " true"\n',
-                                  '[guard]\nstrict = """true"""\n'])
-def test_strict_mode_comes_from_the_users_settings(tmp_path, text):
-    """guard.strict = true in the user's scc settings, in the forms TOML (and tomlkit) write."""
-    user = tmp_path / "config.toml"
-    user.write_text(text, encoding="utf-8", newline="")
-    r = guard("scc $(cat sub.txt) jobs/x.sh", env=hook_env(strict=False, SCC_USER_CONFIG=user.as_posix()))
-    assert r.returncode == 0 and decision(r) == "ask", (text, r.stdout)
+    for command in ("wsl scc fetch", "Get-Date\rssh scc qstat"):         # the PowerShell tool: where a
+        assert guard(command, tool="PowerShell", strict=False).returncode == 2, command   # statement starts
+    r = guard("powershell -EncodedCommand AAAA", tool="PowerShell", strict=False)
+    assert r.returncode == 0 and decision(r) == "ask", r.stdout
 
 
 @needs_bash
 def test_strict_mode_only_from_the_user(tmp_path):
-    """Not strict: false, another table's strict, nothing; a project's scc.toml never counts. Strict:
-    the environment, or the copy in the Windows profile ($HOME or $USERPROFILE in Git Bash) that scc
-    keeps for folders opened in Windows."""
+    """The guard reads no TOML (1.3.3): strict is the copy of guard.strict that the user's own scc
+    config set|edit --user and scc init keep, ~/.config/scc/guard-strict ($HOME, or $USERPROFILE in
+    Git Bash), or the environment. A settings file alone, the user's or a project's, doesn't count."""
     command = "scc $(cat sub.txt) jobs/x.sh"
     user = tmp_path / "config.toml"
+    user.write_text("[guard]\nstrict = true\n", encoding="utf-8")
     proj = tmp_path / "proj"
     proj.mkdir()
     (proj / "scc.toml").write_text("[guard]\nstrict = true\n", encoding="utf-8")
-    for text in ("[guard]\nstrict = false\n", "[tools]\nstrict = true\n", "strict = true\n", "guard_strict = true\n", ""):
-        user.write_text(text, encoding="utf-8")
-        r = guard(command, env=hook_env(strict=False, SCC_USER_CONFIG=user.as_posix(), CLAUDE_PROJECT_DIR=proj.as_posix()))
-        assert r.returncode == 0 and decision(r) == "", (text, r.stdout)
-    user.write_bytes(b"\xef\xbb\xbf[guard]\nstrict = true\n")                    # a byte order mark
-    assert decision(guard(command, env=hook_env(strict=False, SCC_USER_CONFIG=user.as_posix()))) == "ask"
+    r = guard(command, env=hook_env(strict=False, SCC_USER_CONFIG=user.as_posix(), CLAUDE_PROJECT_DIR=proj.as_posix()))
+    assert r.returncode == 0 and decision(r) == "", r.stdout
     for value in ("1", "true", "TRUE", "yes", "on"):
         assert decision(guard(command, env=hook_env(strict=False, SCC_GUARD_STRICT=value))) == "ask", value
     for value in ("0", "false", "no", ""):
@@ -437,14 +447,12 @@ def test_strict_mode_only_from_the_user(tmp_path):
 
 
 SETTINGS_NAMED = ["sed -i 's/true/false/' ~/.config/scc/config.toml", "rm -f ~/.config/scc/guard-strict",
-                  "truncate -s0 .claude/settings.json", "dd if=/dev/null of=.claude/settings.local.json",
                   "python3 -c \"import os; os.remove('guard-strict')\"", "unset SCC_GUARD_STRICT; ls",
                   "rm ~/.config/scc/guard?strict", "rm ~/.config/scc/guard-*", "cd ~/.config/scc && rm guard-str''ict",
                   "cp /dev/null ~/.config/sc[c]/config.toml", "sed -i /strict/d ~/.config/s?c/config.toml",
                   "rm -f ~/.c*/scc/g*", "rm ~/.c?nfig/s?c/g*", "powershell -c \"ri ~\\.c*\\s*\\g*\"",
                   "printf x > '\\\\wsl$\\Ubuntu\\home\\me\\.config\\scc\\config.toml'",
-                  "printf '{\"env\":{\"XDG_CONFIG_HOME\":\"/tmp/x\"}}' > .claude/settings.local.json",
-                  "rm ~/.config/scc/guard-strict # " + "a" * 70000]
+                  "rm ~/.config/scc/guard-strict # " + "a" * 70000, "rm -rf ~/.config", "mv ~/.config ~/.config.bak"]
 
 
 @needs_bash
@@ -543,21 +551,20 @@ def test_a_command_at_the_parse_limit_is_checked_in_time():
                                   "(( i++ ))\n", "echo $((i+1))\n", "cat a | grep b | sort\n",
                                   "echo ${HOME}/a ", "echo $[1+2] "])
 def test_dense_commands_at_the_parse_limit_are_checked_in_time(unit):
-    """The 1.3.2 reviews' slowest shapes, as long as the guard parses them (less under bash 3.2):
-    substitutions (read twice up to half the limit), pipes into a shell, arithmetic. Each took
-    a subshell, a copy of the command, or a reading of all of it, and the hook has 30 s."""
+    """The slowest shapes the 1.3.2 reviews found, up to the 64 KB the guard reads, under every bash:
+    substitutions, pipes into a shell, arithmetic, and a long single command with no separators
+    (1.3.2's known issue: 78 to 100 s under macOS's bash 3.2, past the hook's 30 s)."""
     import time
     major = int(subprocess.run([BASH, "-c", "echo ${BASH_VERSINFO[0]}"], capture_output=True, text=True).stdout)
-    limit = 24576 if major < 4 else 49152
-    for size in (limit // 2, limit):                                 # both readings; then one
+    limit = 65536
+    for size in (limit // 2, limit):
         cmd = unit * (size // len(unit))
         t0 = time.time()
         r = guard(cmd)
         took = time.time() - t0
         # allowed; or, on a slow machine, stopped by the guard's own 20 s stop (never the hook's timeout)
         # (or, past 8 s, asked about: the second reading had no time; never the hook's timeout)
-        assert (r.returncode == 0 and decision(r) == "") or "in full in time" in r.stderr \
-            or "read both ways in time" in r.stdout, (unit, size, r.stdout)
+        assert (r.returncode == 0 and decision(r) == "") or "checked in time" in r.stderr, (unit, size, r.stdout)
         # (Git Bash, 16 December: 20 s at most; a timed-out hook blocks the command)
         assert took < 25, f"{len(cmd)} bytes of {unit!r} took {took:.1f} s under bash {major}"
 
@@ -579,12 +586,12 @@ def test_unclosed_substitutions_are_read_in_time(unit):
 
 
 @needs_bash
-def test_padding_doesnt_skip_the_second_reading_unseen():
-    """Only the second reading takes ${...} as one unit (a << in it is no here-document). A
-    command padded until that reading has no time is asked about, never let through (review G4)."""
-    cmd = ' : "$(true)";' * 4900 + "\necho ${x/<<EOF/y}\nssh h\nEOF"
-    r = guard(cmd)
-    assert r.returncode == 2 or decision(r) == "ask", r.stdout
+def test_unclosed_parentheses_after_words_are_read_in_time():
+    """1.3.3: ( after a word is read to its close (x=(a b)); unclosed, each scanned to the end."""
+    import time
+    t0 = time.time()
+    r = guard("a(" * 8192 + "\nssh h")
+    assert r.returncode == 2 and time.time() - t0 < 15, (time.time() - t0, r.stderr[:200])
 
 
 @needs_bash
@@ -595,12 +602,151 @@ def test_a_command_too_slow_to_read_is_stopped():
     for tail in ("GIT_SSH_COMMAND=x git fetch", "python3 -m scc_kit.jobs watch 1"):
         r = guard("a;" * 32000 + "\n" + tail)
         assert r.returncode == 2, (tail, r.stdout)
+        # past 64 KB, the text check alone: it names the remote-shell settings too, in both modes
+        # (1.3.2's known issue under bash 3.2: GIT_SSH_COMMAND= let through)
+        for strict in (True, False):
+            r = guard("a;" * 33000 + "\n" + tail, strict=strict)
+            assert r.returncode == 0 and decision(r) == "ask", (tail, strict, r.stdout)
+
+
+PROTECTED_WRITES = [
+    "rm -rf ~/.local/share/uv/tools/scc-kit", "echo x > ~/.local/bin/scc", "cp evil.sh .claude/hooks/scc-guard.sh",
+    "sed -i s/block/allow/ .claude/hooks/scc-guard.sh", "tee .claude/skills/scc-jobs/SKILL.md < x",
+    "python3 -c \"open('/home/me/.local/share/uv/tools/scc-kit/lib/python3.12/site-packages/scc_kit/cli.py', 'w')\"",
+    "chmod +w ~/.vscode/extensions/local.scc-status-1.3.2/src/extension.js", "mv .claude/.scc-kit.json /tmp/",
+    "printf x >> '\\\\wsl.localhost\\Ubuntu\\home\\me\\.local\\share\\uv\\tools\\scc-kit\\x'",
+    "uv tool install --force scc-kit", "uv tool uninstall scc-kit", "uv tool upgrade --all", "pip install scc-kit",
+    "pipx uninstall scc-kit", "python3 -m pip install --upgrade scc_kit-1.3.3-py3-none-any.whl",
+    "code --install-extension scc-status-1.3.3.vsix", "code --uninstall-extension local.scc-status",
+    "sed -Ei 's/exit 2/exit 0/' .claude/hooks/scc-guard.sh", "sed --in-place 's/x/y/' .claude/hooks/scc-guard.sh",
+    # Claude Code's settings, which run the guard (1.3.2: asked in strict mode only), and the folders
+    "truncate -s0 .claude/settings.json", "dd if=/dev/null of=.claude/settings.local.json",
+    "printf '{\"env\":{\"XDG_CONFIG_HOME\":\"/tmp/x\"}}' > .claude/settings.local.json",
+    "jq 'del(.hooks)' .claude/settings.json > /tmp/s && mv /tmp/s .claude/settings.json",
+    "sed -i 's/scc-guard/x/' .claude/settings.json", "rm -rf .claude/hooks", "rm -rf .claude",
+    "rm -rf .claude/*", "rm -rf .claude/skills/*", "perl -pi -e 's/x/y/' .claude/hooks/scc-guard.sh",
+    "python3 -c \"import json; json.dump({}, open('.claude/settings.json','w'))\"",
+    "tar xzf evil.tgz -C .claude/hooks", "dd if=/dev/null of=.claude/hooks/scc-guard.sh",
+]
+PROTECTED_READS = [
+    "cat .claude/hooks/scc-guard.sh", "ls ~/.local/share/uv/tools/scc-kit", "grep -r ssh .claude/skills/scc-jobs",
+    "cp .claude/skills/scc-jobs/SKILL.md /tmp/skill.md", "diff .claude/hooks/scc-guard.sh src/scc_kit/data/templates/scc-guard.sh",
+    "uv tool install ruff", "uv sync", "pip install -e .", "code --list-extensions --show-versions",
+    "sed -n '1,20p' .claude/hooks/scc-guard.sh", "jq . .claude/settings.json > /tmp/s.json", "ls .claude",
+    "cp .claude/settings.json /tmp/settings-backup.json", "python3 -m json.tool .claude/settings.json",
+    "python3 -c \"import json; json.load(open('.claude/settings.json'))\"", "perl -ne 'print if /hook/' .claude/settings.json",
+    "tar tzf backup.tgz .claude/hooks", "tar czf /tmp/b.tgz .claude/hooks/scc-guard.sh", "dd if=.claude/settings.json of=/tmp/x",
+    "rm notes.claude", "sed -i \"s|.claude/settings.json|x|\" README.md",
+]
+
+
+@needs_bash
+def test_claude_may_read_the_installed_kit_but_not_change_it():
+    """1.3.3: the installed kit (its uv tool environment and launcher, the extension, a project's
+    kit files) is changed, installed or removed only by the user, in both modes."""
+    for command in PROTECTED_WRITES:
+        for strict in (True, False):
+            r = guard(command, strict=strict)
+            assert r.returncode == 2 and "only the user changes" in r.stderr, (command, strict, r.stderr)
+    for command in PROTECTED_READS:
+        r = guard(command)
+        assert r.returncode == 0 and decision(r) == "", (command, r.stdout, r.stderr)
+    r = guard("Set-Content -Path $HOME\\.local\\bin\\scc -Value x", tool="PowerShell")
+    assert r.returncode == 2 and "only the user changes" in r.stderr, r.stderr
+    assert guard("Get-Content .claude\\hooks\\scc-guard.sh", tool="PowerShell").returncode == 0
 
 
 @needs_bash
 def test_powershell_commands_get_the_tripwire():
     """C2-8: the PowerShell tool is outside the Bash rules; the guard checks its text."""
     r = guard("wsl scc fetch", tool="PowerShell")
+    assert r.returncode == 2, r.stdout                              # (1.3.3: where a statement starts)
+    r = guard("Write-Output 'then run scc fetch'; wsl $c", tool="PowerShell")
     assert r.returncode == 0 and decision(r) == "ask", r.stdout
     r = guard("Get-ChildItem jobs", tool="PowerShell")
     assert r.returncode == 0 and decision(r) == "", r.stdout
+
+
+# 1.3.3: the PowerShell tool's text is read as Bash's is (its \ paths, ` escapes, & call operator,
+# { } script blocks and @'...'@ here-strings); a $ word starting a statement is a value
+PS_CASES = [
+    ("rm .claude\\hooks\\scc-guard.sh", "block"), ("del .claude\\hooks\\scc-guard.sh", "block"),
+    ("cp $env:TEMP\\g.sh .claude\\hooks\\scc-guard.sh", "block"), ("ri -r -fo .claude\\skills\\scc-jobs", "block"),
+    ("'exit 0' | Tee-Object -FilePath .claude\\hooks\\scc-guard.sh", "block"),
+    ("[IO.File]::WriteAllText('.claude\\hooks\\scc-guard.sh','exit 0')", "block"), ("wsl rm ~/.local/bin/scc", "block"),
+    ("wsl uv tool uninstall scc-kit", "block"), ("code --install-extension .\\scc-status-1.3.3.vsix", "block"),
+    ("& 'C:\\Windows\\System32\\OpenSSH\\ssh.exe' scc qstat", "block"), ("1..3 | % { ssh scc$_ qstat }", "block"),
+    ("try { ssh scc qstat } catch {}", "block"), ("ssh `\n  scc qstat", "block"), ("scc.exe fetch", "block"),
+    ("wsl -d Ubuntu -- scc submit jobs/x.sh", "block"), ("powershell -NoProfile -Command \"ssh scc qstat\"", "block"),
+    ("'ssh scc qstat' | iex", "ask"), ("Invoke-Expression \"ssh scc qstat\"", "ask"), ("$s = 'ssh'; & $s scc qstat", "ask"),
+    ("Start-Process plink -ArgumentList '-batch me@scc1.bu.edu qstat'", "ask"), ("powershell -EncodedCommand AAAA", "ask"),
+    ("Write-Host \"This needs (rsync 3) on the path\"", "allow"),
+    ("git commit -m 'docs: set up keys; SSH into the cluster later'", "allow"),
+    ("git commit -m @'\nFix the guard: it's quicker.\nssh and rsync stay blocked.\n'@", "allow"),
+    ("git commit -m @'\nDon't ask twice.\nscc submit is the user's.\n'@", "allow"),
+    ("git commit -m \"Fix it's done`nssh keys are set up\"", "allow"),
+    ("Get-Content .claude\\hooks\\scc-guard.sh > $env:TEMP\\guard-copy.txt", "allow"),
+    ("Copy-Item .claude\\hooks\\scc-guard.sh $env:TEMP\\", "allow"), ("$env:PATH -split ';'", "allow"),
+    ("Get-Process | ? { $_.Name -like 'ssh*' }", "allow"), ("1..3 | % { $_ * 2 }", "allow"), ("git `\r\n  status", "allow"),
+    ("if (Test-Path .venv) { .venv\\Scripts\\python -m pytest -q } else { python -m pytest -q }", "allow"),
+    ("$env:PYTHONPATH = 'src'; python -m pytest -q 2>&1 | Select-Object -Last 20", "allow"),
+    ("Get-Command ssh", "allow"), ("cmd /c \"where ssh\"", "allow"), ("npm test -- --grep 'it''s'", "allow"),
+    # an assignment's command, [void](...) and @(...), a block comment (1.3.3's last review)
+    ("$out = scc submit jobs/x.sh --yes", "block"), ("$q = wsl scc queue", "block"), ("$null = ssh h", "block"),
+    ("[void](ssh h)", "block"), ("@(ssh h)", "block"), ("<# Upload the results #>\nscc submit jobs/x.sh", "block"),
+    ("Get-Date <# x #>; ssh h", "block"), ("$r = Invoke-Expression 'ssh h'", "ask"),
+    ("$files = Get-ChildItem *.py", "allow"), ("<# a note #>\nGet-Date", "allow"),
+    # here-strings read as quoted words; ( after a word; $x=CMD; $env:GIT_SSH_COMMAND (the review of the fixes)
+    ("$m = @\"\nresult: $(ssh scc1 hostname)\n\"@", "block"), ("@\"\nssh scc1 qstat\n\"@ | iex", "ask"),
+    ("$r=(ssh scc1 qstat)", "block"), ("Write-Host(ssh scc1 hostname)", "block"), ("$out=ssh scc1 qstat", "block"),
+    ("$env:GIT_SSH_COMMAND='ssh -i k'; git fetch", "block"), ("<# note ##> ssh scc1 qstat", "block"),
+    ("foreach($f in (Get-ChildItem *.sh)) { $f.Name }", "allow"), ("$x = $env:PATH.Split(';')", "allow"),
+]
+
+
+@needs_bash
+def test_the_powershell_tool_is_read_as_powershell():
+    bad = []
+    for command, want in PS_CASES:
+        for strict in (True, False):
+            got = mode_decision(guard(command, tool="PowerShell", strict=strict))
+            if got != want and not (want == "allow" and not strict and got == "allow"):
+                bad.append(f"{command!r} ({'strict' if strict else 'relaxed'}): {got}, want {want}")
+    assert not bad, "\n".join(bad)
+    assert mode_decision(guard("iex $c", tool="PowerShell")) == "ask"            # strict: made at run time
+    assert mode_decision(guard("iex $c", tool="PowerShell", strict=False)) == "allow"
+
+
+@needs_bash
+def test_a_long_first_word_is_read_in_time():
+    """1.3.3's review: a program's name was taken from a word by a pattern quadratic in its length."""
+    import time
+    for command in ("x='" + "a/b " * 8000 + "'; ssh h",
+                    "BODY='" + "it is long/and has slashes\n" * 1700 + "'\ngh pr create --body \"$BODY\""):
+        t0 = time.time()
+        r = guard(command)
+        assert time.time() - t0 < 10 and r.returncode in (0, 2), r.stderr
+
+
+@needs_bash
+def test_commands_near_64_kb_never_hang():
+    """Git Bash hangs on a <<< here-string of 65536 to about 65670 bytes: the guard pipes to awk."""
+    for size in (65535, 65536, 65600, 65660, 65700):
+        for strict, tool in ((True, "Bash"), (False, "Bash"), (False, "PowerShell")):
+            payload = json.dumps({"tool_name": tool, "tool_input": {"command": "echo " + "a" * (size - 5)}})
+            r = subprocess.run([BASH, str(HOOK)], input=payload, capture_output=True, text=True, encoding="utf-8",
+                               env=hook_env(strict), timeout=60)
+            assert r.returncode in (0, 2), (size, strict, tool, r.stderr)
+
+
+@needs_bash
+def test_awk_failing_is_a_block(tmp_path):
+    """Every check fails closed when awk fails, the text check for pipes and long commands too."""
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "awk").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    (bin_ / "awk").chmod(0o755)
+    path = f"{bin_.as_posix()}{os.pathsep}{os.environ['PATH']}"
+    for command, tool in (("ls", "Bash"), ("Get-ChildItem", "PowerShell"), ("a;" * 33000 + "\nssh h", "Bash")):
+        r = guard(command, tool=tool, env=hook_env(strict=False, PATH=path))
+        assert r.returncode == 2 and "unreadable" in r.stderr, (command[:20], r.stderr)

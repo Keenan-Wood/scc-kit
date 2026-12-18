@@ -13,7 +13,7 @@ Then, in a terminal:
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh # uv, once; then open a new terminal
-uv tool install https://github.com/Keenan-Wood/scc-kit/releases/download/v1.3.2/scc_kit-1.3.2-py3-none-any.whl
+uv tool install https://github.com/Keenan-Wood/scc-kit/releases/download/v1.3.3/scc_kit-1.3.3-py3-none-any.whl
 scc extension install                           # this extension, matching the command
 ```
 

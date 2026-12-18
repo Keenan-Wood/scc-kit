@@ -1,13 +1,19 @@
 """The guard against a corpus, and against the released 1.3.1 guard (tests/data/scc-guard-1.3.1.sh).
 
-- It is never less strict than 1.3.1 on any command here (block > ask > allow), except the few
-  changes listed in INTENDED_LOOSER, each with its reason.
+The guard's job (1.3.3): stop Claude's accidental use of an SCC command, and its second, slightly
+different try; not commands built to hide what they run.
 - Everyday commands (this repository's own, users' usual ones, and Windows ones: Git Bash paths,
   wsl.exe, cmd.exe, PowerShell) are never asked about or blocked.
-- What three reviews of 1.3.1 found is decided as listed in FOUND.
+- First and second tries (FOUND, and test_guard.py's lists) are decided at least as strictly as
+  listed there, and never less strictly than by 1.3.1, except the changes in INTENDED_LOOSER.
+- NOT_FOLLOWED: evasions the 1.3.2 reviews built from shell grammar (case in $( ), $'\x73', quotes in
+  arithmetic, a carriage return in a word), and the launchers 1.3.3 stopped following to stay small
+  (PowerShell and cmd given as Bash commands, fish, flock, watch, ...). Their outcome is recorded,
+  so a change shows (a warning), but it doesn't fail the build.
 """
 import json
 import subprocess
+import warnings
 from pathlib import Path
 
 import pytest
@@ -171,6 +177,11 @@ INTENDED_LOOSER = {
     "git commit -m \"$(cat <<'EOF'\nDocument `scc submit` in the README\nEOF\n)\"":
         "Claude Code's commit recipe: backticks in a quoted here-document are text (1.3.1 ran them)",
     "gh pr create --body \"$(cat <<'EOF'\n- `scc queue` shows jobs\n- `rsync` uploads\nEOF\n)\"": "the same",
+    # 1.3.3: words in ( ) inside a word are data: arrays, regex groups, globs (1.3.1 read them as commands)
+    "progs=(ssh scp rsync); for p in \"${progs[@]}\"; do command -v \"$p\"; done": "an array of names",
+    "declare -a tools=(rsync ssh)": "the same",
+    "[[ $line =~ ^(ssh|scp)[[:space:]] ]] && echo remote": "a regex group",
+    "powershell -c \"Get-Command ssh\"": "PowerShell's text is read: Get-Command only names the program",
 }
 
 # What the reviews of 1.3.1's guard work found: (command, decision)
@@ -358,6 +369,61 @@ FOUND = [
     ("bash --norc scc-submit", BLOCK), ("bash -n +n scc-submit", BLOCK), ("bash -n -o x scc-submit", BLOCK),
 ]
 
+NOT_FOLLOWED = {
+    'make scc `cat s`': ALLOW,
+    'echo $(case a in a) ssh scc qstat;; esac)': ALLOW,
+    'echo "$(case a in a) ssh scc qstat;; esac)"': ALLOW,
+    'echo x \r# ; ssh scc qstat': ALLOW,
+    'powershell -Command "Write-Output hi\rssh scc qstat"': ALLOW,
+    'echo "$(ca\\\nse a in a) ssh scc qstat;; esac)"': ALLOW,
+    'echo "$(case\\\n a in a) ssh scc qstat;; esac)"': ALLOW,
+    '{ bash; } <<EOF\nssh scc qstat\nEOF': ALLOW,
+    "$'\\x73'cc submit x": ALLOW,
+    "$'\\163\\163h' scc qstat": ALLOW,
+    'bash <<EOF -c \'eval "$(cat)"\'\nssh scc qstat\nEOF': ASKS,
+    'powershell -File x.ps1 -Command "ssh scc qstat"': ALLOW,
+    'make deploy scc config set host x': ALLOW,
+    "(( a = $'\\'' )); ssh host # '))": ALLOW,
+    "echo $(( $'\\'' ))\nssh host # '))": ALLOW,
+    'echo "$(( $\'\\\'\' ))"\nssh host # \'))"': ALLOW,
+    "((ssh $'\\'' host) ) # ' ))": ALLOW,
+    "fish --comm='ssh h'": ALLOW,
+    '{ssh,scc} qstat': ALLOW,
+    'make deploy ssh': ALLOW,
+    'echo ${x/<<EOF/y}\nssh h\nEOF': BLOCK,                     # (a << inside ${ }: not a here-document)
+}
+NOT_FOLLOWED.update({"make scc config set host x": ALLOW})   # (make's targets: not read)
+# 1.3.3 stopped following these to stay small (your choice, 17 December): fish, csh and tcsh, flock,
+# watch, nix-shell, strace, poetry run and conda run, and ANSI-C quoting ($'...'). (PowerShell and
+# cmd given as a Bash command were dropped too, then read again after the Windows review: their
+# command text is read as the PowerShell tool's is, or as Bash's.)
+NOT_FOLLOWED.update({
+    'poetry run scc $(cat sub.txt) jobs/x.sh': ALLOW,
+    'conda run -n base scc $(cat s)': ALLOW,
+    'cmd /c @ssh scc qstat': ALLOW,
+    'coproc X { ssh scc; }': ALLOW,
+    'strace -f scc-submit x': ALLOW,
+    "fish -c 'ssh scc1 qstat'": ALLOW,
+    "nix-shell --run 'ssh scc1 qstat'": ALLOW,
+    "echo 'ssh scc qstat' | fish": ALLOW,
+    'fish <<EOF\nssh scc qstat\nEOF': ALLOW,
+    "echo $'\\'' ; ssh h ; echo \\'": ALLOW,
+    "echo $'\\'' ; scc submit jobs/a.sh ; echo \\'": ALLOW,
+    "fish --command 'ssh h'": ALLOW,
+    "fish --command='ssh h'": ALLOW,
+    "fish -C 'ssh h'": ALLOW,
+    "fish -d all -c 'ssh host'": ALLOW,
+    "fish -p /tmp/p -c 'ssh host'": ALLOW,
+    "fish -c'ssh h'": ALLOW,
+    "fish -c 'echo hi' -c 'ssh h'": ALLOW,
+    "fish -ic 'ssh h'": ALLOW,
+    "tcsh -c '-x;ssh h'": ALLOW,
+    "csh -c '-n;ssh h'": ALLOW,
+    "echo 'ssh x' | fish -csource": ALLOW,
+    "fish --profile-startup /tmp/p -c 'ssh x'": ALLOW,
+})
+
+
 # The PowerShell tool: its text, in any letter case, with quotes and backticks taken out
 FOUND_POWERSHELL = [("wsl -e SSH scc", ASKS), ("wsl scc 'submit' x", ASKS), ("wsl s`sh scc qstat", ASKS),
                     ("Get-Date\rssh scc qstat", ASKS), ("powershell -EncodedCommand AAAA", ASKS),
@@ -388,7 +454,7 @@ def test_never_less_strict_than_1_3_1():
     corpus = list(dict.fromkeys(BLOCKED + ASK + ALLOWED + EVERYDAY + [c for c, _ in FOUND] + list(INTENDED_LOOSER)))
 
     def stricter_or_same(command, got, base):
-        if command in INTENDED_LOOSER:
+        if command in INTENDED_LOOSER or command in NOT_FOLLOWED:
             return None
         return None if got >= base else f"{NAMES[got]}, but 1.3.1 said {NAMES[base]}"
     _check(corpus, stricter_or_same)
@@ -397,10 +463,20 @@ def test_never_less_strict_than_1_3_1():
 @needs_bash
 def test_the_intended_changes_and_the_findings():
     bad = [f"{c!r}: {NAMES[decide(HOOK, c)]}" for c in INTENDED_LOOSER if decide(HOOK, c) != ALLOW]
-    bad += [f"{c!r}: {NAMES[decide(HOOK, c)]}, want {NAMES[want]}" for c, want in FOUND if decide(HOOK, c) != want]
+    bad += [f"{c!r}: {NAMES[got]}, want {NAMES[want]}" for c, want in FOUND
+            if c not in NOT_FOLLOWED and (got := decide(HOOK, c)) < want]
     bad += [f"PowerShell {c!r}: {NAMES[got]}, want {NAMES[want]}" for c, want in FOUND_POWERSHELL
-            if (got := decide(HOOK, c, "PowerShell")) != want]
+            if (got := decide(HOOK, c, "PowerShell")) < want]
     assert not bad, "\n".join(bad)
+
+
+@needs_bash
+def test_constructed_evasions_are_recorded():
+    """Their outcome is recorded: a change is reported (a warning), whichever way, not a failure."""
+    changed = [f"{c!r}: {NAMES[got]} (recorded: {NAMES[want]})" for c, want in NOT_FOLLOWED.items()
+               if (got := decide(HOOK, c)) != want]
+    if changed:
+        warnings.warn("constructed evasions decided differently:\n" + "\n".join(changed), stacklevel=1)
 
 
 @needs_bash
@@ -411,11 +487,9 @@ def test_powershell_everyday(command):
 
 @needs_bash
 def test_long_commands_never_less_strict_than_1_3_1():
-    """Long commands within the parse limit (64 KB; 24 KB under bash 3.2) are read in full, as by
-    1.3.1, even where a second reading has no time: here-documents of code that names rsync, and
-    commands after long quoted text."""
-    major = int(subprocess.run([BASH, "-c", "echo ${BASH_VERSINFO[0]}"], capture_output=True, text=True).stdout)
-    limit = 24576 if major < 4 else 65536
+    """Long commands within the parse limit (64 KB, under bash 3.2 too: awk reads them) are read in
+    full: here-documents of code that names rsync, and commands after long quoted text."""
+    limit = 65536
     py = "import subprocess\n# a copy with rsync, as the docs say\nprint('rsync -a src/ dst/')\n"
     big, mid = py * int(limit * 0.8 / len(py)), py * int(limit * 0.45 / len(py))
     cases = [
@@ -424,7 +498,7 @@ def test_long_commands_never_less_strict_than_1_3_1():
         (f"cd $(git rev-parse --show-toplevel) && cat > tools/copy.py <<'EOF'\n{mid}EOF", ALLOW),
         (f"cd $(git rev-parse --show-toplevel) && cat > tools/copy.py <<'EOF'\n{big}EOF", ALLOW),
         (f": '{'a' * int(limit * 0.8)}'; ssh scc qstat", BLOCK),
-        (f": '{'a' * int(limit * 0.45)}'; echo $(case a in a) ssh scc qstat;; esac)", BLOCK),
+        (f": '{'a' * int(limit * 0.45)}'; echo $(ssh scc qstat)", BLOCK),
     ]
     bad = []
     for command, want in cases:
@@ -440,8 +514,10 @@ def test_the_relaxed_default_keeps_every_block_and_lets_everyday_commands_throug
     an ask stays an ask or is let through."""
     bad = []
     for command, want in FOUND:
-        got = decide(HOOK, command, strict=False)
-        if (want == BLOCK and got != BLOCK) or (want == ASKS and got not in (ASKS, ALLOW)):
-            bad.append(f"{command!r}: {NAMES[got]} (strict: {NAMES[want]})")
+        if command in NOT_FOLLOWED:
+            continue
+        got, strict = decide(HOOK, command, strict=False), decide(HOOK, command)
+        if (want == BLOCK and got != BLOCK) or got > strict:
+            bad.append(f"{command!r}: {NAMES[got]} (strict: {NAMES[strict]}, listed: {NAMES[want]})")
     bad += [f"{c!r}: {NAMES[got]}" for c in EVERYDAY + list(INTENDED_LOOSER) if (got := decide(HOOK, c, strict=False)) != ALLOW]
     assert not bad, "\n".join(bad)

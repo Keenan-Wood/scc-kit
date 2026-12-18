@@ -9,7 +9,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import INSTALL_SOURCE, __version__, config, tools
+from . import INSTALL_SOURCE, __version__, config, integrity, tools
 
 # How to install the tools each check needs, by package manager (review L-2)
 PACKAGES: dict[str, tuple[str, dict[str, str]]] = {
@@ -117,6 +117,11 @@ def run() -> int:
         ok(f"platform: {plat.label} (macOS support is a preview: report problems on GitHub)")
     else:
         ok(f"platform: {plat.label}")
+    changed = integrity.changed()
+    if changed:
+        fail(integrity.describe(changed), integrity.REINSTALL)
+    elif changed is not None:
+        ok("the installed kit's files match its release")
     for tool in needed_tools(plat):
         if shutil.which(tool):
             ok(f"{tool} found" + (f": {bash_version()}" if tool == "bash" and plat.kind != "windows" else ""))
@@ -255,7 +260,7 @@ def run() -> int:
             ok("permission rules and the guard hook are in place")
         print(f"  · they apply when Claude Code starts in {root} (not in jobs/ or a parent folder)")
         from .config import user_value
-        from .init import windows_guard_copy_state
+        from .init import guard_copy_state
         mine = user_value("guard.strict")               # (yours alone: no project file or variable)
         strict = bool(mine)
         if strict:
@@ -264,10 +269,10 @@ def run() -> int:
         else:
             print("  · the guard is relaxed: it asks you only when a command names one that reaches the SCC "
                   "(strict, every ask: scc config set --user guard.strict true)")
-        copy = windows_guard_copy_state()               # in WSL: for folders opened in Windows
-        if copy is not None and mine is not None and copy != strict:
-            warn(f"for folders opened in Windows the guard is {'strict' if copy else 'relaxed'}, not as your "
-                 f"settings say", f"scc config set --user guard.strict {'true' if strict else 'false'}")
+        for where, copy in guard_copy_state():           # what the guard hook reads (and, in WSL,
+            if mine is not None and copy != strict:      # folders opened in Windows)
+                warn(f"the guard reads {where} as {'strict' if copy else 'relaxed'}, not as your settings say "
+                     "(edited by hand?)", f"scc config set --user guard.strict {'true' if strict else 'false'}")
 
     print("VS Code")
     from .vsix import OLD_KEYBINDINGS_FIX, by_hand, describe_old_keybindings, old_task_keybindings, status
