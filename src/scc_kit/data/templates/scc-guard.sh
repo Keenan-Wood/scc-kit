@@ -50,8 +50,9 @@ END { s = src
     if (mode == "ps") { print (g ~ protect && g ~ PWRITE ? "W" : "-"); print ps(s); print "Z"; exit }
     if (g ~ GUARD || s ~ /GUARD_STRICT/) print "G"; print "Z"; exit }
   gsub(/\r/, "", s)                          # \ newline joins lines (not after an escaped \: \\)
-  if (s !~ /\\\\\n/) gsub(/\\\n/, "", s)
-  else { gsub(/\\\\/, "\002", s); gsub(/\\\n/, "", s); n = split(s, a, "\002"); s = a[1]; for (k = 2; k <= n; k++) s = s "\\\\" a[k] }
+  if (!index(s, "\\\\\n")) gsub(/\\\n/, "", s)         # (else by hand: an odd run of \ before it)
+  else { r = ""; while ((j = index(s, "\\\n"))) { for (k = j; k > 1 && substr(s, k - 1, 1) == "\\"; k--) ;
+      r = r substr(s, 1, (j - k) % 2 ? j + 1 : j - 1); s = substr(s, j + 2) }; s = r s }
   v = " " s " "; gsub(/\\[nrt]/, " ", v); gsub(/["`^\\\r${}()]/, "", v); gsub(SQ, "", v)
   if (v ~ NAMES) print "N\t-\t"; if (mode == "text") { print "Z"; exit }
   lex(s); for (k = 0; k < nq; k++) { print "B\t-\t"; lex(q[k]) }; print "Z\t-\t" }
@@ -81,10 +82,11 @@ function lex(t,    n, i, c, c2, j, k) {
       while (substr(t, i, 1) ~ /[ \t\n]/) i++ } }                   # (a newline after | continues it)
     else if (c == "(" && c2 == "(" && (k = close_pair(t, i, "(", ")")) && substr(t, k - 1, 1) == ")") {
       sep("S"); subs_in(substr(t, i + 2, k - i - 3)); i = k + 1 }                     # (( arithmetic ))
-    else if (c == "(" && have && nf < 64 && w !~ /^(if|then|else|elif|do|while|until|time|!|\{)$/ &&
-             ((k = close_pair(t, i, "(", ")")) > i + 1 || !k && nf++ < 0)) {          # x=(a b), ^(re|ge),
-      subs_in(substr(t, i + 1, k - i - 1)); w = w substr(t, i, k - i + 1); i = k + 1 }  # @(glob): words
-      # (nf: unclosed ones, each a scan to the end: past 64, ( ends the word)
+    else if (c == "(" && have && nf < 16 && w !~ /^(if|then|else|elif|do|while|until|time|!|\{)$/ &&
+             ((k = close_pair(substr(t, i, 4096), 1, "(", ")")) > 2 || !k && nf++ < 0)) {   # x=(a b),
+      subs_in(substr(t, i + 1, k - 2)); w = w substr(t, i, k); i += k }      # ^(re|ge), @(glob): words
+      # (read to their close within 4 KB; past 16 unclosed, ( ends the word: in BSD awk, substr()
+      # measures the whole text at each call, so a long scan is quadratic there)
     else if (c == ";" || c == "&" || c == "(" || c == ")") { sep("S"); i++ }
     else if (c == "<" || c == ">") {
       if (have && !wq && w ~ /^[0-9]+$/) { w = ""; have = 0 } else flush()

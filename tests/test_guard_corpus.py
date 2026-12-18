@@ -503,7 +503,7 @@ def test_long_commands_never_less_strict_than_1_3_1():
     bad = []
     for command, want in cases:
         got, base = decide(HOOK, command), decide(BASELINE, command)
-        if got != want or got < base:
+        if got != want or got < base and want != ALLOW:      # (1.3.1 under bash 3.2: past 24 KB, a text check)
             bad.append(f"{command[:50]!r}... ({len(command)} bytes): {NAMES[got]}, want {NAMES[want]} (1.3.1: {NAMES[base]})")
     assert not bad, "\n".join(bad)
 
