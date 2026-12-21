@@ -138,6 +138,44 @@ def test_submit_sends_quoted_safe_commands(stubbed):
 
 
 @needs_linux
+def test_the_scripts_own_v_settings_reach_qsub_with_the_kits(stubbed):
+    """The kit passes its settings with qsub -v, and a command-line option may replace the script's
+    own (as -hold_jid's does, E2-10): the script's -v settings go with the kit's. BU documents
+    `-v COMPUTE_MODE=Default` for GPU jobs."""
+    proj, e, log = stubbed
+    (proj / "jobs" / "v.sh").write_text(HAND.replace("-N hand", "-N v\n#$ -v COMPUTE_MODE=Default\n#$ -v A=1,,B  # note"))
+    r = scc_run(e, proj, "preview", "jobs/v.sh")
+    assert r.returncode == 0 and " environment COMPUTE_MODE=Default A=1 B (-v," in r.stdout, r.stdout + r.stderr
+    r = submit(e, proj, "jobs/v.sh")
+    qsub = next(ln for ln in log.read_text().splitlines() if "qsub" in ln)
+    words = shlex.split(qsub.split(" scc ", 1)[1])
+    rd = "/projectnb/lab/me/proj"
+    assert words[words.index("qsub"):] == [
+        "qsub", "-v", f"COMPUTE_MODE=Default,A=1,B,SCC_KIT={rd}/.scc-kit/{__version__},SCC_RESUME_EXIT=3,"
+                      "SCC_MAX_HRT=12:00:00", "jobs/v.sh"], r.stdout + r.stderr
+
+
+@needs_linux
+@pytest.mark.parametrize("line,says", [
+    ("#$ -v X=$HOME", "-v 'X=$HOME': expected NAME=value with plain characters"),
+    ('#$ -v "X=a b"', "-v '\"X=a': expected NAME=value"),
+    ("#$ -v 1X=y", "-v '1X=y': expected NAME=value"),
+    ("#$ -v SCC_ENV=/tmp/x", "-v SCC_ENV: names starting with SCC_ are the kit's own"),
+    # the check for CUDA_VISIBLE_DEVICES assignments skips #$ lines: -v is checked here (review of 1.3.4)
+    ("#$ -v CUDA_VISIBLE_DEVICES=0", "-v CUDA_VISIBLE_DEVICES: never set it"),
+    ("#$ -v A=1,NSLOTS=4", "-v NSLOTS: the scheduler sets it"),
+    # qsub's command line and `qstat -j` show -v values: no credentials there
+    ("#$ -v VLLM_API_KEY=abc123", "-v VLLM_API_KEY: looks like a credential"),
+    ("#$ -v hf_token=hf_x", "-v hf_token: looks like a credential"),
+])
+def test_v_settings_the_kit_cant_pass_on_are_refused(stubbed, line, says):
+    proj, e, log = stubbed
+    (proj / "jobs" / "v.sh").write_text(HAND.replace("-N hand", "-N v\n" + line))
+    r = scc_run(e, proj, "preview", "jobs/v.sh")
+    assert r.returncode != 0 and says in r.stdout, r.stdout + r.stderr
+
+
+@needs_linux
 def test_engine_refuses_an_unsafe_remote_dir_before_any_ssh(stubbed):
     """Even if the CLI's check were bypassed, the engine stops before the first ssh (S-3)."""
     proj, e, log = stubbed

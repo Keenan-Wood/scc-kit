@@ -129,7 +129,8 @@ function bytes(n) {
 function usageLine(u) {   // as usage_line() in jobs.py
   const parts = ["longest " + dur(u.wall_max) + (u.hrt ? " of h_rt " + dur(u.hrt) : "")];
   if (u.cores_used != null) parts.push("~" + u.cores_used.toFixed(1) + " of " + u.slots + " core(s) busy");
-  if (u.vmem_max) parts.push("peak mem " + bytes(u.vmem_max));
+  const peak = "mem_peak" in u ? u.mem_peak : u.vmem_max;   // usage kept from before mem_peak: vmem_max
+  if (peak) parts.push("peak mem " + bytes(peak) + ("mem_peak" in u && u.mem_kind === "rss" ? " (largest process)" : ""));
   if (u.wait != null) parts.push("waited " + dur(u.wait) + " to start");
   return parts.join(" · ");
 }
@@ -284,11 +285,21 @@ function details(j, tasks) {
   return el("dl", {}, items);
 }
 
-function taskTip(t) {
+// a task's peak memory, as usage() in jobs.py picks it: GPU jobs the largest process's resident
+// memory (their virtual size counts the address space CUDA reserves), others the virtual size.
+// A job whose usage was recorded before mem_peak keeps the virtual size, as its usage line does.
+function rssMem(j) { return !!j.gpus && (!j.usage || "mem_peak" in j.usage); }
+function taskMem(j, t) {
+  if (rssMem(j)) return t.rss ? bytes(t.rss) : "";
+  return t.maxvmem || "";
+}
+
+function taskTip(j, t) {
+  const mem = taskMem(j, t);
   return ["task " + t.id, LABEL[t.cls], t.host, t.start ? "start " + clock(t.start) : "",
           t.end ? "end " + clock(t.end) : t.ended_by ? "ended by " + clock(t.ended_by) : "",
           t.wall != null ? "wall " + dur(t.wall) : "", t.exit != null ? "exit " + t.exit : "",
-          t.maxvmem ? "mem " + t.maxvmem : "", t.why || ""].filter(Boolean).join(" · ");
+          mem ? "mem " + mem : "", t.why || ""].filter(Boolean).join(" · ");
 }
 
 function taskTable(j, tasks) {
@@ -304,14 +315,15 @@ function taskTable(j, tasks) {
     el("td", {}, t.wall != null ? dur(t.wall) : t.start && t.cls === "running" ? live(() => dur(now() - t.start)) : "–"),
     el("td", {}, t.cpu != null && t.wall ? (t.cpu / t.wall).toFixed(1) + (t.slots ? " / " + t.slots : "") : "–"),
     el("td", { title: t.why || "" }, t.exit != null ? String(t.exit) : "–"),
-    el("td", {}, t.maxvmem || "–"),
+    el("td", {}, taskMem(j, t) || "–"),
     el("td", {}, logOf[t.id] ? el("a", { href: encodePath(logOf[t.id]) }, "log") : "")));
   const key = "open-" + j.id;
   const d = el("details", { open: sessionGet(key) ? "" : null },
     el("summary", {}, "Task details"),
     el("div", { class: "tablewrap" },
       el("table", {},
-        el("thead", {}, el("tr", {}, ["Task", "State", "Host", "Start", "End", "Wall", "Cores busy", "Exit", "Max mem", ""].map(h => el("th", {}, h)))),
+        el("thead", {}, el("tr", {}, ["Task", "State", "Host", "Start", "End", "Wall", "Cores busy", "Exit",
+          rssMem(j) ? "Max mem (largest process)" : "Max mem", ""].map(h => el("th", {}, h)))),
         el("tbody", {}, rows))),
     shown.length < tasks.length ? el("div", { class: "note" }, (tasks.length - shown.length) + " queued task(s) not listed") : null);
   d.addEventListener("toggle", () => sessionSet(key, d.open));
@@ -331,7 +343,7 @@ function card(j) {
     details(j, tasks));
   if (j.description) c.append(el("div", { class: "desc" }, j.description.split("\n").map(p => el("p", {}, p))));
   if (tasks.length > 1) c.append(el("div", { class: "tasks" },
-    tasks.map(t => el("div", { class: "sq " + t.cls, bg: COLOR[t.cls], title: taskTip(t) }))));
+    tasks.map(t => el("div", { class: "sq " + t.cls, bg: COLOR[t.cls], title: taskTip(j, t) }))));
   if (j.usage) c.append(el("div", { class: "usage" }, "Used: " + usageLine(j.usage)));
   if (j.advice && j.advice.length) c.append(el("ul", { class: "advice" }, j.advice.map(a => el("li", {}, a))));
   if (Object.keys(j.tasks || {}).length) c.append(taskTable(j, tasks));   // only with recorded task data

@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.3.4
+
+Two fixes for GPU jobs: a script's own `-v` settings (BU's `COMPUTE_MODE=Default`) reach the job, and a GPU job's peak memory is read from its largest process, not its virtual size.
+
+- **A script's own `-v` settings reach the job.**
+  - Submitting passes the kit's settings with `qsub -v`, and an option on qsub's command line may replace the script's own, as `-hold_jid`'s did (E2-10). The script's `-v` settings now go with the kit's, so BU's `#$ -v COMPUTE_MODE=Default` (a GPU in default rather than exclusive mode) applies.
+  - The check takes `NAME` or `NAME=value` with plain characters. It refuses:
+    - names starting with `SCC_`, the kit's;
+    - `CUDA_VISIBLE_DEVICES`, and names the scheduler sets;
+    - names that look like credentials, since qsub's command line and `qstat -j` show `-v` values.
+  - The summary shows the settings.
+- **A GPU job's peak memory is its largest process's.**
+  - A GPU job's virtual size counts the address space CUDA reserves, and memory-mapped model files in full. So the usage line, the dashboard and the memory advice showed it far above what the job used, and could advise more `mem_per_core` than needed.
+  - GPU jobs now show the largest process's resident memory (`peak mem 2.1 GB (largest process)`), and the advice compares that with the request. For a job of several processes it is a lower bound, so a warning is never a false one.
+  - CPU jobs are unchanged, and so are jobs recorded before 1.3.4: their usage was stored when they finished, so their line and their tasks keep the virtual size.
+  - The advice for a GPU task killed early now also names GPUs left idle for 2 hours, which BU's reaper stops.
+
 ## 1.3.3
 
 The Claude Code guard, rewritten to be smaller: about 545 lines, from 1,379. Its job is to stop Claude's accidental use of a command that reaches the SCC, and its second, slightly different try; a command built to hide what it runs can get past it, as past Claude Code's own deny rules, which come first.

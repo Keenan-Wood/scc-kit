@@ -375,7 +375,7 @@ prepare_job() {
   [[ $script != /* && $script != ../* && $script != [A-Za-z]:* ]] || die "job script must be inside this project"
 
   # ---- parse #$ directives ----
-  P=""; cwd=0; buyin=0; hrt=""; t=""; tc=""; pe=""; slots=1; errs=0; hold_jid=""
+  P=""; cwd=0; buyin=0; hrt=""; t=""; tc=""; pe=""; slots=1; errs=0; hold_jid=""; job_vars=""
   gpus=""; gpu_c=""; gpu_type=""; gpu_mem=""
   local line r res
   set -f
@@ -390,6 +390,7 @@ prepare_job() {
         -t)  t=${2:-};  shift 2 || shift;;
         -tc) tc=${2:-}; shift 2 || shift;;
         -hold_jid) hold_jid=${2:-}; shift 2 || shift;;  # kept when the kit adds its own (E2-10)
+        -v)  job_vars+=${job_vars:+,}${2:-}; shift 2 || shift;;   # passed with the kit's own -v
         -pe) pe=${2:-}; slots=${3:-1}; shift 3 || shift $#;;
         -l)  IFS=, read -ra res <<< "${2:-}"
              for r in ${res[@]+"${res[@]}"}; do
@@ -436,6 +437,33 @@ prepare_job() {
   done < <(companion_files "$script")
   if [[ -n $hold_jid && ! $hold_jid =~ ^[A-Za-z0-9_.*,-]+$ ]]; then
     echo "✗ -hold_jid $hold_jid: expected job IDs or names, separated by commas"; errs=1
+  fi
+  # The kit passes its own settings with qsub -v, and a command-line option may replace the
+  # script's (as -hold_jid's does, E2-10), so submit passes the script's -v settings with the
+  # kit's own: NAME or NAME=value with plain characters, as the kit's are checked. Not names the
+  # scheduler sets, and no credentials: qsub's command line and `qstat -j` show -v values.
+  if [[ -n $job_vars ]]; then
+    local v name upper vre='^[A-Za-z_][A-Za-z0-9_]*(=[A-Za-z0-9_/.+:-]*)?$' kept=""
+    local cre='(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)'
+    IFS=, read -ra res <<< "$job_vars"
+    for v in ${res[@]+"${res[@]}"}; do
+      [[ -n $v ]] || continue                        # a stray comma: no empty item reaches qsub
+      name=${v%%=*}
+      upper=$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]')   # no ${x^^} in bash 3.2
+      if [[ ! $v =~ $vre ]]; then
+        echo "✗ -v '$v': expected NAME=value with plain characters (letters, digits, _ / . + : -), as the kit passes it to qsub with its own settings"; errs=1
+      elif [[ $name == SCC_* ]]; then
+        echo "✗ -v $name: names starting with SCC_ are the kit's own"; errs=1
+      elif [[ $name == CUDA_VISIBLE_DEVICES ]]; then
+        echo "✗ -v CUDA_VISIBLE_DEVICES: never set it; the scheduler assigns the job's GPUs (devices 0..N-1)"; errs=1
+      elif [[ $name == NSLOTS || $name == JOB_ID || $name == JOB_NAME || $name == SGE_TASK_ID || $name == TMPDIR ]]; then
+        echo "✗ -v $name: the scheduler sets it for each job"; errs=1
+      elif [[ $upper =~ $cre ]]; then
+        echo "✗ -v $name: looks like a credential, and qsub's command line and 'qstat -j' show -v values; put it in a file only you can read (chmod 600) and have the job read it"; errs=1
+      fi
+      kept+=${kept:+,}$v
+    done
+    job_vars=$kept
   fi
   [[ $P == "$PROJECT" ]] || { echo "✗ needs '#\$ -P $PROJECT' (found: '${P:-none}')"; errs=1; }
   if [[ $REQUIRE_BUYIN == 1 && $buyin != 1 ]]; then echo "✗ needs '#\$ -l buyin'"; errs=1; fi
@@ -521,6 +549,7 @@ prepare_job() {
     else echo " GPUs $gpus ($gsel)$([[ $gpus =~ ^[0-9]+$ ]] && ((gpus > sharedg)) && echo ', idle buy-in nodes only')"; fi
     for line in ${GPU_SNAPSHOT[@]+"${GPU_SNAPSHOT[@]}"}; do echo "$line"; done
   fi
+  if [[ -n $job_vars ]]; then echo " environment ${job_vars//,/ } (-v, passed with the kit's own settings)"; fi
   grep -E '^#[[:space:]]*(SUMMARY|EST)' "$script" | sed 's/^#[[:space:]]*/ /' || true
   if [[ -n ${POOL_POINTS:-} ]]; then printf '%s' "$POOL_POINTS"; fi
   if (( ${#ENVS[@]} )); then echo " not uploaded (local Python envs): ${ENVS[*]}"; fi

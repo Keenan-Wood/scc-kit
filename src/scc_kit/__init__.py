@@ -4,7 +4,7 @@ The ``scc`` command (``scc_kit.cli``) is the entry point. ``Job`` (``scc_kit.job
 job scripts from Python functions or shell commands; see ``scc new --help``.
 """
 
-__version__ = "1.3.3"
+__version__ = "1.3.4"
 # Where `uv tool install` gets the kit (shown by `scc doctor`, the README and the extension's
 # install prompt): this version's wheel, as attached to its GitHub release. That is a tested,
 # attested file (gh attestation verify), never whatever is on the default branch, and installing

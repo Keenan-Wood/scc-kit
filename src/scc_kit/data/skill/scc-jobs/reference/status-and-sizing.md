@@ -17,7 +17,7 @@ In a project whose `remote_dir` is under `/restricted/`, `logs/` and `results/` 
 Use what a finished job of the same kind used, and say which numbers you based it on:
 - h_rt from the longest task: 1.5 × it + 15 minutes;
 - cores from `cpu / wall` (how many cores were actually busy);
-- memory from the peak (`vmem`, `rss`, in bytes) against the request;
+- memory from the peak (`vmem`, `rss`, in bytes) against the request. In `usage`, `mem_peak` is the one the kit uses: `vmem` for CPU jobs, `rss` (the largest process) for GPU jobs, whose virtual size counts CUDA's reserved address space and memory-mapped model files. A GPU job of several processes uses more than `rss`;
 - the `advice` list (h_rt reached, unused cores, memory near the request) is the kit's own reading of the same numbers.
 
 ## The cluster snapshot

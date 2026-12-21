@@ -2,6 +2,40 @@
 
 Review findings left for later, by the release whose review raised them: what, where, and why it waits. Each commit's changes get an independent review before they are committed; bugs and risks are fixed then, and the nits not fixed are recorded here.
 
+## 1.3.4
+
+From a review of 21 December, for jobs that serve a model: a language model served inside a GPU job and used by the job's own units (planned for a literature-review pipeline; the details are in a handoff outside this repository). Two of its findings are fixed in 1.3.4 (CHANGELOG): a script's own `-v` settings reach qsub, and a GPU job's peak memory is its largest process's. Nothing here was seen on a real job yet.
+
+- **To confirm on the SCC:**
+  - how far `vmem` sits above `rss` for a GPU job: compare them in the record of a `gpu_test` run;
+  - whether qsub's command-line `-v` replaced a script's own before 1.3.4 (as it did `-hold_jid`, E2-10): a job that prints `$COMPUTE_MODE` and `nvidia-smi --query-gpu=compute_mode --format=csv`.
+- **A GPU job's `rss` is its largest process only** (`jobs.py`, `usage`): a server of several processes (vLLM) uses more. A log the job writes itself (below) would give the total.
+- **Jobs recorded before 1.3.4 keep their stored figures** (`jobs.py` stores `usage` and `advice` when a job finishes): a GPU job of 1.3.3 keeps its virtual peak in `scc status`, and on the dashboard until it drops off after 3 days (its task table keeps the virtual size too, so the card agrees with itself). Recomputing usage that lacks `mem_peak` would update them; not worth it for a few days' jobs.
+- **The credential check on `-v` names goes by words in the name** (`scc-lib.sh`, `prepare_job`: `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, in any case). A harmless `MONKEY` is refused, and a key under another name (`HF_AUTH`) passes: a rail against the obvious case.
+- **The check can't see the nodes' main memory** (`scc_info.py`, `cluster.py`).
+  - The snapshot holds the quota rules and `qgpus -v`, not the nodes' memory. So a `mem_per_core` that no node matching the GPU request offers isn't caught, and the job waits (or qsub refuses it).
+  - The check doesn't show a job's share of memory either: cores × `mem_per_core`, or × 4 GB, BU's default. For a GPU job at the kit's 8 cores per GPU, that default is 32 GB.
+  - **Possible addition:** `scc_info.py` reads `qhost` and reports, per GPU model, the lowest and highest memory per core of its nodes, without hostnames. The check then shows the share, and warns when no matching node offers it.
+  - BU's Technical Summary, which lists node memory, now loads its table by script (`rcs.bu.edu/tech-summary/`), so the README can't simply cite the numbers.
+- **Nothing in the README or the skill covers how a GPU job gets main memory** (`README.md`, GPU jobs; `reference/gpu.md`, `rules.md`). What's missing:
+  - it comes with the cores;
+  - BU checks it only when it places the job, and no reaper stops a job for it;
+  - BU says jobs over 64 GB request a whole node, which on a GPU node holds its other GPUs (whether the rule applies there is a question for RCS);
+  - the assigned GPU's memory is all the job's own (exclusive mode; `gpu_memory` is a minimum).
+- **Additions the same review suggests, not started:**
+  - **Serving a model in a job:** a skill reference (`reference/serving.md`, say) and an example (`scc new --example llm_serve`, with a small model). The pool does all of this today with a few script lines; what's missing is the pattern, written down:
+    - start the server in the pool script after the GPU preflight, pinned with `taskset -c "$CORES"`;
+    - bind it to 127.0.0.1 on a free port (BU allows no internet servers on cluster nodes);
+    - give it the key in a file only the user can read, never on the command line or in `-v` (other users on the node see command lines with `ps`; `qstat -j` shows `-v` values);
+    - wait until it answers, and stop it on exit (`trap`);
+    - use `--slots N` for N units at once against it.
+  - **Model weights** (README, GPU jobs; the skill):
+    - download them in a job, not on a login node (15 minutes of CPU);
+    - put `HF_HOME` under `/projectnb`, outside `results/` and `logs/`, which fetches copy back, and never in `/dev/shm`;
+    - set `HF_HUB_OFFLINE=1` once they're downloaded;
+    - declare their size in the download job's `# SCC-RESULTS:` so the quota check counts them. The README could say "what the job leaves in the project space" rather than results and logs.
+  - **A memory log in the job** (the pool worker, `scc_run.py` or the templates): the peak resident memory of each unit's process tree, in its `=== exit` line. The kit's advice could then use it for GPU jobs.
+
 ## 1.3.3
 
 The guard was rewritten (`scc-guard.sh`): the 1.3.2 entries below that name its old functions (`named`, `reads_code`, `sub_scan`, `once`, `hard_text_q`, the second reading) are about code that is gone. What still holds is repeated here. The goal is now explicit: stop Claude's accidental use of an SCC command and its second, slightly different try, not a command built to hide what it runs.

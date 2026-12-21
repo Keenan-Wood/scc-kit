@@ -115,10 +115,10 @@ def test_parse_real_qacct_record():
     assert jobs.usage_line(u) == "longest 0:00:15 of h_rt 0:15:00 · peak mem 167.4 MB · waited 0:00:41 to start"
 
 
-def task(wall, cpu=None, slots=1, exit="0", failed="0", state="ok", vmem=None):
+def task(wall, cpu=None, slots=1, exit="0", failed="0", state="ok", vmem=None, rss=None):
     from scc_kit import jobs
     r = {"state": state, "exit": exit, "failed": failed, "wall": wall, "cpu": cpu, "slots": slots,
-         "start": 1000.0, "qsub": 900.0, "vmem": vmem}
+         "start": 1000.0, "qsub": 900.0, "vmem": vmem, "rss": rss}
     if state == "failed":
         r["why"] = jobs.why_failed(failed, exit)
     return r
@@ -156,6 +156,47 @@ def test_advice_kills_and_failures(tmp_path):
     crash = advise([task(60, exit="139", failed="0", state="failed")], hrt="1:00:00")
     assert crash == ["1 task(s) failed: crashed (segmentation fault)."]
     assert advise([task(60, exit="1", failed="0", state="failed")], hrt="1:00:00") == []   # an ordinary error: see the log
+
+
+GB = 1024 ** 3
+
+
+def test_a_gpu_jobs_memory_is_its_largest_process(tmp_path):
+    """A GPU job's virtual size counts the address space CUDA reserves and memory-mapped model
+    files: far above what it uses. Its peak is the largest process's resident memory instead."""
+    from scc_kit import jobs
+    script = tmp_path / "g.sh"
+    script.write_text("#!/bin/bash -l\n#$ -l gpus=1\n#$ -pe omp 8\n#$ -l mem_per_core=4G\n")
+    j = {"tasks": {"1": task(3600, 3600, 8, vmem=60 * GB, rss=2 * GB)}, "hrt": "2:00:00", "slots": 8, "gpus": 1,
+         "script": str(script)}
+    u = jobs.usage(j)
+    assert (u["mem_peak"], u["mem_kind"], u["vmem_max"], u["rss_max"]) == (2 * GB, "rss", 60 * GB, 2 * GB)
+    assert "peak mem 2.0 GB (largest process)" in jobs.usage_line(u)
+    assert not any("Peak memory" in t for t in jobs.advice(j, u))            # 60 GB virtual of 32 GB: no warning
+    near = {**j, "tasks": {"1": task(3600, 3600, 8, vmem=60 * GB, rss=30 * GB)}}
+    assert any("Peak memory 30.0 GB (largest process) came within 10% of the 32.0 GB requested" in t
+               for t in jobs.advice(near, jobs.usage(near)))
+    killed = {**j, "tasks": {"1": task(300, exit="137", failed="100 : assumedly after job", state="failed",
+                                       vmem=60 * GB, rss=2 * GB)}}
+    tips = jobs.advice(killed, jobs.usage(killed))
+    assert any("often memory (the largest process alone peaked at 2.0 GB, of 32.0 GB requested), more processors "
+               "than requested or GPUs left idle for 2 hours; see the log." in t for t in tips), tips
+    no_rss = {**j, "tasks": {"1": task(3600, 3600, 8, vmem=60 * GB)}}        # never the virtual size instead
+    assert "peak mem" not in jobs.usage_line(jobs.usage(no_rss))
+
+
+def test_cpu_jobs_keep_the_virtual_peak_and_old_usage_still_reads(tmp_path):
+    from scc_kit import jobs
+    j = {"tasks": {"1": task(3600, 3600, 1, vmem=3 * GB, rss=1 * GB)}, "hrt": "2:00:00", "slots": 1, "script": ""}
+    u = jobs.usage(j)
+    assert (u["mem_peak"], u["mem_kind"]) == (3 * GB, "vmem")
+    assert "peak mem 3.0 GB ·" in jobs.usage_line(u) and "largest process" not in jobs.usage_line(u)
+    killed = advise([task(300, exit="137", failed="100 : assumedly after job", state="failed", vmem=3 * GB)],
+                    hrt="1:00:00")
+    assert any("often memory (peak 3.0 GB virtual) or more processors than requested; see the log." in t
+               for t in killed), killed
+    old = {k: v for k, v in u.items() if k not in ("mem_peak", "mem_kind")}  # kept in jobs.json by 1.3.3
+    assert "peak mem 3.0 GB" in jobs.usage_line(old)
 
 
 @needs_linux

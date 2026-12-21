@@ -16,7 +16,7 @@
  *   gpus?: number, buyin?: boolean, summary?: string, description?: string, tasks?: Record<string, Task>,
  *   acct?: {ok: number, failed: number, stopped?: number, at: number}, acct_error?: string,
  *   acct_pending?: boolean, acct_tries?: number,
- *   usage?: Record<string, number|null>, advice?: string[], cancelled_at?: number}} Job
+ *   usage?: Record<string, number|string|null>, advice?: string[], cancelled_at?: number}} Job
  * @typedef {{jobs: Record<string, Job>, last_auto_poll?: number,
  *   last_checked?: number|null, session_closed?: number|null,
  *   fetch_failed_at?: number, fetch_error?: string}} JobRecord

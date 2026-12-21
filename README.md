@@ -99,7 +99,7 @@ macOS 15 and later on Apple Silicon is tested in CI; Intel Macs should work but 
 
 3. **The scc command and the extension,** from a GitHub release (the newest is on the [Releases](https://github.com/Keenan-Wood/scc-kit/releases) page):
    ```bash
-   uv tool install https://github.com/Keenan-Wood/scc-kit/releases/download/v1.3.3/scc_kit-1.3.3-py3-none-any.whl
+   uv tool install https://github.com/Keenan-Wood/scc-kit/releases/download/v1.3.4/scc_kit-1.3.4-py3-none-any.whl
    scc extension install          # the matching SCC Jobs extension, into VS Code
    scc doctor                     # checks the tools, the SSH block and the rest
    ```
@@ -335,6 +335,7 @@ These are what `scc new` applies and what the check enforces. Follow them when y
   - well-formed `gpu_c`, `gpu_type` and `gpu_memory`;
   - no `CUDA_VISIBLE_DEVICES` assignments;
   - a warning without `gpu_c`;
+- the script's own `-v` settings: `NAME` or `NAME=value` with plain characters (letters, digits, `_ / . + : -`). Refused: names starting with `SCC_` (the kit's), `CUDA_VISIBLE_DEVICES`, names the scheduler sets (`NSLOTS`, `JOB_ID`, `JOB_NAME`, `SGE_TASK_ID`, `TMPDIR`), and names that look like credentials (`KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD` or `CREDENTIAL` in them): qsub's command line and `qstat -j` show `-v` values, so give a job a key in a file only you can read. Submitting passes the settings with the kit's own, since `qsub -v` on the command line may replace a script's;
 - the pool checks ([below](#what-the-check-step-adds-for-pools));
 - `.sccignore` without `!` lines or CRLF;
 - `# SCC-INCLUDE:` paths that exist, aren't inside `results/` or `logs/`, and aren't credentials or keys;
@@ -349,6 +350,7 @@ Request GPUs only when the code uses them, in whole GPUs: `-l gpus=N` (`gpus=` i
 - `-l gpus=N` is required for a GPU node.
 - Prefer `-l gpu_c=X.Y` (a minimum compute capability) over `gpu_type`, so jobs can also run on newer GPUs. `gpu_type` takes no memory suffix (`A100`, not `A100-80G`). `-l gpu_memory=#G` sets the minimum memory per GPU.
 - The scheduler sets `CUDA_VISIBLE_DEVICES`; never change it. Code sees its GPUs as devices 0..N-1.
+- GPUs run in exclusive mode for jobs. `#$ -v COMPUTE_MODE=Default` runs them in default mode; submitting passes a script's `-v` settings on with the kit's own.
 - Shared GPU jobs run at most 48 h. The check refuses longer GPU jobs even if `limits.max_hrt` is raised, and `scc new` caps them there.
 - On the SCC, `qgpus -v` lists GPU types, compute capabilities and availability.
 
@@ -538,6 +540,8 @@ Uploaded files can't be written by your group or others on the SCC (`--chmod=go-
   - **cores:** tasks that kept far fewer cores busy than requested (CPU jobs of 5 minutes or more), or more than requested, which the SCC stops;
   - **memory:** a peak within 10% of `mem_per_core` × cores, or tasks killed early;
   - **failures** with a known cause.
+
+  **GPU jobs' peak memory** is their largest process's resident memory, shown as `peak mem 2.1 GB (largest process)`. A GPU job's virtual size counts the address space CUDA reserves, and memory-mapped files such as model weights in full, so it reads far above what the job uses. A job of several processes (a model server, say) uses more than its largest process: measure it in the job itself before sizing `mem_per_core`.
 
   They appear in `scc status`, `.scc/status.txt`, on the dashboard (with a *Cores busy* column per task) and in the notification when the job finishes.
 - **Reading the record:** `scc status` (and `.scc/status.txt`, the same text, rewritten on every change) reads it without contacting the SCC.

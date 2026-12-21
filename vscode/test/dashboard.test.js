@@ -61,5 +61,27 @@ test('the footer follows polling.queue_sec', () => {
     '1m 30s while a job waits to start (every 5 min after 10 min), less often if your running jobs hold the GPUs it needs');
 });
 
+// Peak memory, as jobs.py picks it: GPU jobs their largest process's resident memory, since their
+// virtual size counts the address space CUDA reserves; others, and usage kept from before, vmem_max
+const memFns = new Function(`${pad}${['dur', 'bytes', 'usageLine', 'rssMem', 'taskMem'].map(source).join('')}; return { usageLine, taskMem };`)();
+const GB = 1024 ** 3;
+test('usage: a GPU job shows its largest process, others their virtual peak', () => {
+  const base = { wall_max: 600, hrt: 3600, cores_used: null, wait: null, vmem_max: 60 * GB, rss_max: 2 * GB };
+  assert.strictEqual(memFns.usageLine({ ...base, mem_peak: 2 * GB, mem_kind: 'rss' }),
+    'longest 10m 00s of h_rt 1h 00m · peak mem 2.0 GB (largest process)');
+  assert.strictEqual(memFns.usageLine({ ...base, mem_peak: 60 * GB, mem_kind: 'vmem' }), 'longest 10m 00s of h_rt 1h 00m · peak mem 60.0 GB');
+  assert.strictEqual(memFns.usageLine(base), 'longest 10m 00s of h_rt 1h 00m · peak mem 60.0 GB');        // kept by 1.3.3
+  assert.strictEqual(memFns.usageLine({ ...base, mem_peak: null, mem_kind: 'rss' }), 'longest 10m 00s of h_rt 1h 00m');
+});
+test('task memory: the largest process for GPU jobs, maxvmem for others', () => {
+  const t = { maxvmem: '60.000G', rss: 2 * GB };
+  assert.strictEqual(memFns.taskMem({ gpus: 1 }, t), '2.0 GB');
+  assert.strictEqual(memFns.taskMem({ gpus: 0 }, t), '60.000G');
+  assert.strictEqual(memFns.taskMem({ gpus: 1 }, { maxvmem: '60.000G' }), '');                      // never vmem instead
+  assert.strictEqual(memFns.taskMem({ gpus: 1, usage: { mem_peak: 2 * GB, mem_kind: 'rss' } }, t), '2.0 GB');
+  // usage recorded by 1.3.3 (no mem_peak): its line shows the virtual peak, and so do its tasks
+  assert.strictEqual(memFns.taskMem({ gpus: 1, usage: { vmem_max: 60 * GB } }, t), '60.000G');
+});
+
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

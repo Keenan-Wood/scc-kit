@@ -389,7 +389,8 @@ for p in ${INCLUDES[@]+"${INCLUDES[@]}"}; do      # ignored paths this job needs
   "${RSYNC_UP[@]}" -R "${BASE_EXCLUDES[@]}" -- "$p" "$SCC_HOST:$REMOTE_DIR/" || die "upload of $p failed; job not submitted"
 done
 "${RSYNC_UP[@]}" "$SCC_KIT_STAGE/" "$SCC_HOST:$kitdir/" || die "upload of the kit files failed; job not submitted"
-qsub_vars="SCC_KIT=$kitdir,SCC_RESUME_EXIT=$RESUME_EXIT,SCC_MAX_HRT=$MAX_HRT"
+# the script's own -v settings first (checked in prepare_job): qsub's -v here may replace them
+qsub_vars="${job_vars:+$job_vars,}SCC_KIT=$kitdir,SCC_RESUME_EXIT=$RESUME_EXIT,SCC_MAX_HRT=$MAX_HRT"
 hold="" build_id="" build_new=""
 if [[ -n $ENV_KEY ]]; then
   # Reuse the env, install wheels on the login node, or start a build job (scc-env)

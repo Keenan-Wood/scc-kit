@@ -632,14 +632,29 @@ def usage(j):
     qsubs = [r["qsub"] for r in recs if r.get("qsub")]
     vmem = [v for v in (r.get("vmem") or parse_size(r.get("maxvmem")) for r in recs) if v]   # older records: text
     rss = [r["rss"] for r in recs if r.get("rss")]
+    vmem_max, rss_max = (max(vmem) if vmem else None), (max(rss) if rss else None)
+    # The peak shown and compared with the request. A GPU job's virtual size counts the address
+    # space CUDA reserves, and memory-mapped files (model weights) in full, far above what it
+    # uses: GPU jobs take their largest process's resident memory instead, a lower bound when
+    # there are several, so a warning that it nears the request is never a false one.
+    gpu = bool(j.get("gpus"))
     u = {"tasks": len(recs), "wall_max": walls[-1], "wall_median": walls[len(walls) // 2],
          "hrt": secs(j.get("hrt")) if j.get("hrt") else None, "slots": slots,
          "cores_used": round(loads[len(loads) // 2], 2) if loads else None,
          "cores_used_max": round(loads[-1], 2) if loads else None,
          "wait": round(min(starts) - min(qsubs)) if starts and qsubs else None,
-         "vmem_max": max(vmem) if vmem else None, "rss_max": max(rss) if rss else None,
+         "vmem_max": vmem_max, "rss_max": rss_max,
+         "mem_peak": rss_max if gpu else vmem_max, "mem_kind": "rss" if gpu else "vmem",
          "mem_requested": requested_memory(j.get("script"), slots)}
     return u
+
+
+def mem_peak(u):
+    """(peak bytes or None, 'rss' or 'vmem'): the peak usage() chose; usage kept from before
+    mem_peak was recorded has only vmem_max."""
+    if "mem_peak" in u:
+        return u["mem_peak"], u.get("mem_kind") or "vmem"
+    return u.get("vmem_max"), "vmem"
 
 
 def _round_up_5min(s):
@@ -660,11 +675,20 @@ def advice(j, u):
         out.append(f"{len(at_limit)} task(s) reached h_rt {hms(hrt)} and were stopped: raise h_rt (up to "
                    f"limits.max_hrt), or have the work save its progress and stop "
                    f"(exit {resume_exit() or 3}, resume_exit) so a resubmit continues it.")
+    peak, kind = mem_peak(u)
     if early:
-        mem = f" (peak {human_bytes(u['vmem_max'])} virtual" + (
-            f" of {human_bytes(u['mem_requested'])} requested)" if u["mem_requested"] else ")")
-        out.append(f"{len(early)} task(s) were killed before h_rt: often memory{mem if u['vmem_max'] else ''} "
-                   "or more processors than requested; see the log.")
+        of = f" of {human_bytes(u['mem_requested'])} requested" if u["mem_requested"] else ""
+        if not peak:
+            mem = "memory"
+        elif kind == "vmem":
+            mem = f"memory (peak {human_bytes(peak)} virtual{of})"
+        else:      # a lower bound: the job's other processes add to it
+            mem = f"memory (the largest process alone peaked at {human_bytes(peak)}{',' if of else ''}{of})"
+        causes = [mem, "more processors than requested"]
+        if j.get("gpus"):
+            causes.append("GPUs left idle for 2 hours")         # BU's reaper stops those jobs too
+        out.append(f"{len(early)} task(s) were killed before h_rt: often {', '.join(causes[:-1])} or "
+                   f"{causes[-1]}; see the log.")
     no_log = [r for r in recs if (num(r.get("failed"), int) or 0) == 26]
     if no_log:
         out.append(f"{len(no_log)} task(s) couldn't open their log file: does the -o folder exist on the SCC?")
@@ -688,9 +712,10 @@ def advice(j, u):
             if want < slots:
                 out.append(f"Tasks kept about {used:.1f} of their {slots} cores busy: -pe omp {want} would do, "
                            "and smaller requests start sooner.")
-    if u["mem_requested"] and u["vmem_max"] and u["vmem_max"] > 0.9 * u["mem_requested"]:
-        out.append(f"Peak memory {human_bytes(u['vmem_max'])} came within 10% of the {human_bytes(u['mem_requested'])} "
-                   "requested: request more (mem_per_core) before the data grows.")
+    if u["mem_requested"] and peak and peak > 0.9 * u["mem_requested"]:
+        out.append(f"Peak memory {human_bytes(peak)}{'' if kind == 'vmem' else ' (largest process)'} came within "
+                   f"10% of the {human_bytes(u['mem_requested'])} requested: request more (mem_per_core) before "
+                   "the data grows.")
     return out
 
 
@@ -701,8 +726,9 @@ def usage_line(u):
     parts = [f"longest {hms(u['wall_max'])}" + (f" of h_rt {hms(u['hrt'])}" if u["hrt"] else "")]
     if u["cores_used"] is not None:
         parts.append(f"~{u['cores_used']:.1f} of {u['slots']} core(s) busy")
-    if u["vmem_max"]:
-        parts.append(f"peak mem {human_bytes(u['vmem_max'])}")
+    peak, kind = mem_peak(u)
+    if peak:
+        parts.append(f"peak mem {human_bytes(peak)}" + (" (largest process)" if kind == "rss" else ""))
     if u["wait"] is not None:
         parts.append(f"waited {hms(u['wait'])} to start")
     return " · ".join(parts)
